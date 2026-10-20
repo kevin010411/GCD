@@ -54,16 +54,16 @@ class CamProtocolTests(unittest.TestCase):
         torch.testing.assert_close(raw_gradient_cam(activation, gradient, "hirescam"), activation.relu())
         image = torch.ones(1, 1, 3, 1, 1)
         logits = torch.cat([torch.zeros_like(image), image], dim=1)
-        layers = [("a", LayerTap(torch.nn.Identity()))] * 3
+        layers = [("a", LayerTap(torch.nn.Identity()))]
         def fake(*args):
             positive = args[2][0, 0, 0, 0, 0].item() == 1.
             raw = torch.tensor([1., 4.] if positive else [-6., 2.]).reshape(2, 1, 1)
             return raw.relu() if args[-1]["relu_stage"] == "per_tile" else raw
         image[0, 0, 1] = 2.
         with patch("src.gcd.infrastructure.xai.methods.benchmark_cam.patch_cam", side_effect=fake):
-            before = generate(torch.nn.Identity(), image, logits, 1, "hirescam_L1", layers, (2, 1, 1), .5,
+            before = generate(torch.nn.Identity(), image, logits, 1, f"hirescam@{layers[0][0]}", layers, (2, 1, 1), .5,
                               blend_mode="constant")
-            after = generate(torch.nn.Identity(), image, logits, 1, "hirescam_L1", layers, (2, 1, 1), .5,
+            after = generate(torch.nn.Identity(), image, logits, 1, f"hirescam@{layers[0][0]}", layers, (2, 1, 1), .5,
                              blend_mode="constant", cam_protocol={"relu_stage": "after_fusion"})
         self.assertGreater(before[1, 0, 0], 0.)
         self.assertEqual(after[1, 0, 0], 0.)
@@ -74,11 +74,11 @@ class CamProtocolTests(unittest.TestCase):
         class Local(torch.nn.Module):
             def forward(self, value):
                 return torch.cat([-value, value], dim=1)  # tile prediction class 1
-        layers = [("a", LayerTap(torch.nn.Identity()))] * 3
+        layers = [("a", LayerTap(torch.nn.Identity()))]
         for region, expected in (("full_prediction", False), ("tile_prediction", True)):
             def fake(*args):
                 self.assertEqual(bool(args[4].any()), expected)
                 return torch.ones(2, 1, 1)
             with patch("src.gcd.infrastructure.xai.methods.benchmark_cam.patch_cam", side_effect=fake):
-                generate(Local(), image, full, 1, "gradcam_L1", layers, (2, 1, 1), .5,
+                generate(Local(), image, full, 1, f"gradcam@{layers[0][0]}", layers, (2, 1, 1), .5,
                          cam_protocol={"target_region": region})

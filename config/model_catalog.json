@@ -17,7 +17,8 @@
       "family": "CoTr",
       "output_classes": 2,
       "tags": [],
-      "enabled": true
+      "enabled": false,
+      "description": "本機尚未提供對應 checkpoint；補齊並通過 tools/audit_checkpoints.py 後再啟用。"
     },
     {
       "id": "inception_resblock",
@@ -73,7 +74,8 @@
       "tags": [
         "mmwhs"
       ],
-      "enabled": true
+      "enabled": false,
+      "description": "本機尚未提供對應 checkpoint；補齊並通過 tools/audit_checkpoints.py 後再啟用。"
     },
     {
       "id": "swin_unetr",
@@ -93,7 +95,8 @@
       "tags": [
         "mmwhs"
       ],
-      "enabled": true
+      "enabled": false,
+      "description": "本機尚未提供對應 checkpoint；補齊並通過 tools/audit_checkpoints.py 後再啟用。"
     },
     {
       "id": "unet_3d",
@@ -113,7 +116,8 @@
       "tags": [
         "mmwhs"
       ],
-      "enabled": true
+      "enabled": false,
+      "description": "本機尚未提供對應 checkpoint；補齊並通過 tools/audit_checkpoints.py 後再啟用。"
     },
     {
       "id": "unet_3d_ring",
@@ -144,7 +148,8 @@
       "tags": [
         "mmwhs"
       ],
-      "enabled": true
+      "enabled": false,
+      "description": "本機尚未提供對應 checkpoint；補齊並通過 tools/audit_checkpoints.py 後再啟用。"
     },
     {
       "id": "unet_irc_nocbam",
@@ -155,7 +160,8 @@
       "tags": [
         "nocbam"
       ],
-      "enabled": true
+      "enabled": false,
+      "description": "本機尚未提供對應 checkpoint；補齊並通過 tools/audit_checkpoints.py 後再啟用。"
     },
     {
       "id": "unet_irc_nocbam_11x3",
@@ -167,7 +173,8 @@
         "nocbam",
         "11x3"
       ],
-      "enabled": true
+      "enabled": false,
+      "description": "本機尚未提供對應 checkpoint；補齊並通過 tools/audit_checkpoints.py 後再啟用。"
     },
     {
       "id": "unet_irc_nocbam_13x5",
@@ -179,7 +186,8 @@
         "nocbam",
         "13x5"
       ],
-      "enabled": true
+      "enabled": false,
+      "description": "本機尚未提供對應 checkpoint；補齊並通過 tools/audit_checkpoints.py 後再啟用。"
     },
     {
       "id": "unet_irc_nocbam_9x5",
@@ -191,7 +199,8 @@
         "nocbam",
         "9x5"
       ],
-      "enabled": true
+      "enabled": false,
+      "description": "本機尚未提供對應 checkpoint；補齊並通過 tools/audit_checkpoints.py 後再啟用。"
     },
     {
       "id": "unetcnx",
@@ -211,7 +220,8 @@
       "tags": [
         "mmwhs"
       ],
-      "enabled": true
+      "enabled": false,
+      "description": "本機尚未提供對應 checkpoint；補齊並通過 tools/audit_checkpoints.py 後再啟用。"
     },
     {
       "id": "unetr",
@@ -220,7 +230,8 @@
       "family": "UNETR",
       "output_classes": 4,
       "tags": [],
-      "enabled": true
+      "enabled": false,
+      "description": "本機尚未提供對應 checkpoint；補齊並通過 tools/audit_checkpoints.py 後再啟用。"
     },
     {
       "id": "unetr_mmwhs",
@@ -231,7 +242,8 @@
       "tags": [
         "mmwhs"
       ],
-      "enabled": true
+      "enabled": false,
+      "description": "本機尚未提供對應 checkpoint；補齊並通過 tools/audit_checkpoints.py 後再啟用。"
     },
     {
       "id": "wisnet",

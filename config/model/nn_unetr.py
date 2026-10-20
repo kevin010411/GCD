@@ -11,6 +11,6 @@ model = dict(
     filters=[16, 32, 64, 128, 256],
     use_ckpt=True,
 )  # 模型
-ckpt = "checkpoint/60_20_20_fold3/nnunet.pth"  # 權重檔
+ckpt = "checkpoint/mwhs_60_20_20_fold3/nnunet.pth"  # 權重檔
 default_layer = "decoder0"  # 預設 CAM 層
 

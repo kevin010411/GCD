@@ -272,40 +272,36 @@ class BenchmarkTiledCamMethod(ExperimentXaiMethod):
     def explain(self, context: XaiExecutionContext):
         import torch
         from .xai.benchmark_cam import feature_layers, generate
-        from .benchmark_runner import METHODS
-
-        if self.method not in METHODS:
-            raise ValueError(f"Unknown benchmark CAM method: {self.method}")
+        from src.gcd.infrastructure.xai.methods.benchmark_cam import (
+            CONTROLS, expand_methods, resolve_layer_names, config_value,
+        )
         full_logits = context.dataset_context.get("baseline_logits")
         if full_logits is None:
             raise ValueError("BenchmarkTiledCamMethod needs full-volume baseline logits")
-        controls = {"prediction_logits_minmax", "prediction_mask_binary",
-                    "prediction_distance_prior"}
-        if self.method in controls:
+        if self.method in CONTROLS:
             selected = ()
+            resolved_method = self.method
         else:
-            if self.layers is not None:
-                layer_names = self.layers
-            elif str(context.cfg.model.type) == "UNet":
-                layer_names = ("decoder 1:input", "decoder 2", "decoder 3")
-            elif context.cfg.get("benchmark", {}).get("feature_layers") == "last-three-conv":
-                layer_names = None
-            else:
-                raise ValueError("Specify three feature layers for this GCD model")
+            layer_names = resolve_layer_names(context.cfg, self.layers)
             selected = feature_layers(context.model, layer_names)
+            methods = expand_methods([self.method], layer_names)
+            if len(methods) != 1:
+                raise ValueError("BenchmarkTiledCamMethod 每次輸出一張熱圖；請指定 方法@層，或明確使用 multilayer 方法。")
+            resolved_method = methods[0]
         roi = self.roi or tuple(int(v) for v in context.cfg.inference.roi_size)
         overlap = (float(self.overlap) if self.overlap is not None
                    else float(context.cfg.inference.overlap))
         spacing = tuple(float(v) for v in context.cfg.preprocessing.spacing)
         heatmap = generate(
             context.model, context.batch, full_logits, context.target_class,
-            self.method, selected, roi, overlap, self.score_batch_size, spacing,
+            resolved_method, selected, roi, overlap, self.score_batch_size, spacing,
             blend_mode=getattr(context.cfg.inference, "blend_mode", "gaussian"),
             sigma_scale=getattr(context.cfg.inference, "sigma_scale", .125),
+            cam_protocol=config_value(context.cfg, "cam_protocol"),
         )
         return torch.as_tensor(heatmap, device=context.batch.device), {
             "pipeline": "benchmark_tiled",
-            "benchmark_method": self.method,
+            "benchmark_method": resolved_method,
             "benchmark_layers": [name for name, _ in selected],
             "benchmark_roi": list(roi),
             "benchmark_overlap": overlap,

@@ -11,20 +11,21 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import numpy as np
+from tqdm.auto import tqdm
 
 from .xai.benchmark_cam import FAMILIES, feature_layers, generate, normalize
+from src.gcd.infrastructure.xai.methods.benchmark_cam import (
+    CONTROLS, MULTILAYER_METHODS, expand_methods, resolve_layer_names,
+)
 from .xai.benchmark_metrics import (
     BEHAVIOUR_METRICS, SPATIAL_METRICS, auc, behaviour_curve, spatial_metrics, evaluate_heatmap,
 )
 
-METHODS = tuple(
-    f"{family}_L{layer}" for layer in (1, 2, 3) for family in FAMILIES
-) + tuple(f"multilayer_{family}" for family in FAMILIES[:3]) + (
-    "prediction_logits_minmax", "prediction_mask_binary", "prediction_distance_prior",
-)
+METHODS = FAMILIES + MULTILAYER_METHODS + CONTROLS
 
 
 def parse_args(argv=None):
@@ -36,12 +37,10 @@ def parse_args(argv=None):
                         required=True, help="ID IMAGE [LABEL]; LABEL required unless --heatmap-only")
     parser.add_argument("--heatmap-only", action="store_true",
                         help="Generate CAMs without GT labels or perturbation metrics")
-    parser.add_argument("--profile", choices=("gcd", "xai_hw_acdc"), default="gcd",
-                        help="Output protocol label only; runtime settings come from config")
-    parser.add_argument("--layers", nargs=3, metavar=("L1", "L2", "L3"),
-                        help="Layer aliases/paths; defaults follow the model and benchmark config")
-    parser.add_argument("--methods", nargs="+", default=["gradcam_L3"],
-                        help="Method slugs, or all")
+    parser.add_argument("--layers", nargs="+", metavar="LAYER",
+                        help="Layer aliases/paths; defaults: cfg benchmark.layers, then default_layer")
+    parser.add_argument("--methods", nargs="+", default=["gradcam"],
+                        help="Families applied to all layers, family@layer; all = four CAM families x all layers")
     parser.add_argument("--class-id", type=int, default=1)
     parser.add_argument("--steps", type=int, default=21)
     parser.add_argument("--baseline", choices=("zero", "minimum", "mean"), default="zero")
@@ -54,11 +53,13 @@ def parse_args(argv=None):
     parser.add_argument("--sw-batch-size", type=int)
     parser.add_argument("--score-batch-size", type=int, default=16)
     parser.add_argument("--device", default=None)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--export-nifti", action="store_true",
-                        help="Export original-space heatmaps and the full multiclass prediction")
+    parser.add_argument("--output", type=Path,
+                        help="Output root; default: output/<case or multicase>_<cfg stem>_cam")
+    parser.add_argument("--export-nifti", action=argparse.BooleanOptionalAction, default=True,
+                        help="Save original-space heatmaps and prediction (default on); no model-space files")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--no-progress", action="store_true", help="Disable tqdm progress bars")
     return parser.parse_args(argv)
 
 
@@ -71,6 +72,19 @@ def _csv(path: Path, rows: list[dict]):
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def _named_methods(requested, layer_names):
+    """Use shared method resolution and reject unsafe output name collisions."""
+    result = expand_methods(requested, layer_names)
+    directories = [_method_directory(method) for method in result]
+    if len(directories) != len(set(directories)):
+        raise ValueError("Layer names produce colliding output directories")
+    return tuple(result)
+
+
+def _method_directory(method):
+    return re.sub(r'[^\w.\-]+', '_', method).strip('_')
 
 
 def _input_record(path: Path):
@@ -98,9 +112,9 @@ def _protocol(args, cases, checkpoint, methods, roi, sw_batch_size, blend,
                    "label": _input_record(label) if label is not None else None}
                   for case_id, image, label in cases],
         "heatmap_only": args.heatmap_only,
-        "prediction_export": {"model_space": True, "original_space": args.export_nifti,
+        "heatmap_export": {"model_space": False, "original_space": args.export_nifti},
+        "prediction_export": {"model_space": False, "original_space": args.export_nifti,
                               "interpolation": "nearest", "labels": "all classes"},
-        "profile": args.profile,
         "layers": layer_names or "last-three-Conv3d[-4:-1]",
         "methods": methods, "class_id": args.class_id, "steps": args.steps,
         "baseline": args.baseline, "label_policy": args.label_policy,
@@ -119,7 +133,7 @@ def _protocol(args, cases, checkpoint, methods, roi, sw_batch_size, blend,
 from src.gcd.infrastructure.xai.evaluation import prediction as _prediction, load_case, ConfiguredPredictor
 
 
-def _load_case(image_path, label_path, cfg, profile, roi):
+def _load_case(image_path, label_path, cfg, roi):
     return load_case(image_path, label_path, cfg, roi=roi)
 
 
@@ -137,21 +151,23 @@ def _export_heatmap(saliency, model_affine, source_path, output_path):
     nib.save(nib.Nifti1Image(data, source.affine, header), str(output_path))
 
 
+def _build_validation_model(cfg):
+    import src.model
+    from src.utils.register import build_model
+    return build_model(cfg.model)
+
+
 def run(args):
     import torch
     from mmengine import Config
     from monai.inferers import SlidingWindowInferer
 
-    methods = tuple(METHODS if args.methods == ["all"] else args.methods)
-    if not methods or set(methods) - set(METHODS):
-        raise ValueError(f"Unknown methods: {sorted(set(methods) - set(METHODS))}")
+    methods = tuple(args.methods)
     if len(methods) != len(set(methods)):
         raise ValueError("methods must be unique")
-    if args.steps < 2 or args.score_batch_size < 1:
-        raise ValueError("Invalid steps, overlap, or ScoreCAM batch size")
-    controls = {"prediction_logits_minmax", "prediction_mask_binary",
-                "prediction_distance_prior"}
-    needs_feature_layers = bool(set(methods) - controls)
+    if args.steps < 2 or args.score_batch_size < 1 or args.class_id < 0:
+        raise ValueError("steps must be >= 2, ScoreCAM batch size >= 1, and class-id >= 0")
+    needs_feature_layers = bool(set(methods) - set(CONTROLS))
     cases = []
     for case in args.case:
         if len(case) not in (2, 3) or (len(case) == 2 and not args.heatmap_only):
@@ -164,6 +180,11 @@ def run(args):
         for case_id, _, _ in cases
     ):
         raise ValueError("Case IDs must be unique simple names")
+    if args.output is None:
+        case_label = cases[0][0] if len(cases) == 1 else 'multicase'
+        args.output = Path('output') / f'{case_label}_{args.model_config.stem}_cam'
+    if args.output.exists() and not args.output.is_dir():
+        raise ValueError(f"Output root must be a directory: {args.output}")
     cfg = Config.fromfile(str(args.model_config))
     from src.gcd.infrastructure.xai.cam_protocol import resolve_cam_protocol
     cfg.cam_protocol = resolve_cam_protocol(cfg.get("cam_protocol"))
@@ -173,14 +194,8 @@ def run(args):
     if not 0 <= args.overlap < 1:
         raise ValueError("overlap must be in [0, 1)")
     connected_components = bool(cfg.get("postprocessing", {}).get("keep_largest_connected_component", False))
-    if args.layers:
-        layer_names = tuple(args.layers)
-    elif str(cfg.model.type) == "UNet":
-        layer_names = ("decoder 1:input", "decoder 2", "decoder 3")
-    elif needs_feature_layers and cfg.get("benchmark", {}).get("feature_layers") != "last-three-conv":
-        raise ValueError("Specify --layers L1 L2 L3 for this GCD model")
-    else:
-        layer_names = None
+    layer_names = resolve_layer_names(cfg, args.layers) if needs_feature_layers else ()
+    methods = _named_methods(args.methods, layer_names or ())
     roi = tuple(args.roi or cfg.inference.roi_size)
     sw_batch_size = args.sw_batch_size or int(cfg.inference.sw_batch_size)
     blend = str(cfg.inference.blend_mode)
@@ -190,10 +205,15 @@ def run(args):
                                                    for p in (image, label) if p is not None)):
         if not path.is_file():
             raise FileNotFoundError(path)
+    if needs_feature_layers:
+        # CPU architecture only: validate before loading weights or running inference.
+        temporary_model = _build_validation_model(cfg)
+        feature_layers(temporary_model, layer_names)
+        del temporary_model
     record = _protocol(args, cases, checkpoint, methods, roi, sw_batch_size, blend,
                        cfg.pretty_text, layer_names, cfg.cam_protocol)
     run_id = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()[:12]
-    output = args.output / f"class{args.class_id}_{args.profile}_steps{args.steps}_{run_id}"
+    output = args.output / f"class{args.class_id}_steps{args.steps}_{run_id}"
     print(f"run={run_id} cases={len(cases)} methods={len(methods)} output={output}", flush=True)
     if args.dry_run:
         print(json.dumps(record, indent=2), flush=True)
@@ -212,14 +232,18 @@ def run(args):
     (output / "protocol.json").write_text(json.dumps({"run_id": run_id, **record}, indent=2),
                                           encoding="utf-8")
     summaries = []
-    for case_id, image_path, label_path in cases:
+    show_progress = not args.no_progress
+    case_progress = tqdm(cases, desc="Cases", unit="case", position=0,
+                         dynamic_ncols=True, disable=not show_progress)
+    for case_id, image_path, label_path in case_progress:
+        case_progress.set_postfix_str(f"{case_id}: preprocessing and prediction")
         if args.heatmap_only:
             from src.gcd.infrastructure.preprocessing import load_image
             from src.gcd.infrastructure.xai.evaluation import nifti_volume
             nifti_volume(image_path)
             image_meta, label_meta = load_image(image_path, cfg, roi=roi), None
         else:
-            image_meta, label_meta = _load_case(image_path, label_path, cfg, args.profile, roi)
+            image_meta, label_meta = _load_case(image_path, label_path, cfg, roi)
         image = image_meta.as_tensor().unsqueeze(0).to(device, dtype=torch.float32)
         volume = image[0, 0].detach().cpu().numpy()
         label = label_meta.as_tensor().squeeze().cpu().numpy() if label_meta is not None else None
@@ -231,7 +255,6 @@ def run(args):
         # Save the same full-volume readout used by the experiment, once per case.
         case_directory = output / case_id
         case_directory.mkdir(parents=True, exist_ok=True)
-        np.save(case_directory / "prediction_model_space.npy", full_prediction)
         if args.export_nifti:
             from src.gcd.infrastructure.xai.evaluation import export_prediction
             export_prediction(full_prediction, np.asarray(image_meta.affine), image_path,
@@ -244,24 +267,27 @@ def run(args):
 
         spacing = tuple(float(v) for v in cfg.preprocessing.spacing)
 
-        for method in methods:
-            directory = output / case_id / method
+        case_progress.set_postfix_str(f"{case_id}: heatmaps")
+        method_progress = tqdm(methods, desc=f"{case_id} heatmaps", unit="map", position=1,
+                               dynamic_ncols=True, leave=False, disable=not show_progress)
+        for method in method_progress:
+            method_progress.set_description_str(f"{case_id} | {method}")
+            directory = output / case_id / _method_directory(method)
             summary_path, curve_path = directory / "summary.json", directory / "curve.csv"
-            heatmap_path = directory / "heatmap_model_space.npy"
             nifti_path = directory / "heatmap_original_space.nii.gz"
             if not args.force and summary_path.is_file() and (args.heatmap_only or curve_path.is_file()) \
-                    and heatmap_path.is_file() and (not args.export_nifti or nifti_path.is_file()):
+                    and (not args.export_nifti or nifti_path.is_file()):
                 old = json.loads(summary_path.read_text(encoding="utf-8"))
                 if old.get("run_id") == run_id:
-                    print("cached", case_id, method, flush=True)
+                    method_progress.set_postfix_str("cached")
                     summaries.append(old)
                     continue
-            print("running", case_id, method, flush=True)
+            method_progress.set_postfix_str("running")
             saliency = generate(model, image, logits, args.class_id, method, layers, roi,
                                 args.overlap, args.score_batch_size, spacing,
                                 blend_mode=blend,
                                 sigma_scale=cfg.inference.get("sigma_scale", .125),
-                                cam_protocol=cfg.get("cam_protocol"))
+                                cam_protocol=cfg.get("cam_protocol"), show_progress=show_progress)
             if saliency.shape != volume.shape or not np.isfinite(saliency).all():
                 raise RuntimeError(f"Invalid heatmap for {case_id}/{method}")
             modes = ("insertion", "deletion") if args.mode == "both" else (args.mode,)
@@ -270,9 +296,10 @@ def run(args):
                 full_prediction=full_prediction, full_probability=full_probability,
                 infer=infer, spacing=spacing, steps=args.steps, baseline_mode=args.baseline,
                 label_policy=args.label_policy, modes=modes,
-                preserve_answer=args.preserve_answer, show_progress=True,
+                preserve_answer=args.preserve_answer, show_progress=show_progress,
             )
             summary = {"run_id": run_id, "case": case_id, "method": method,
+                       "layer": method.split("@", 1)[1] if "@" in method else None,
                        "layers": [name for name, _ in layers],
                        "heatmap_only": args.heatmap_only,
                        "heatmap_shape": list(saliency.shape),
@@ -280,7 +307,6 @@ def run(args):
                        "target_voxels": int((full_prediction == args.class_id).sum()), **evaluated}
             directory.mkdir(parents=True, exist_ok=True)
             _csv(curve_path, all_rows)
-            np.save(heatmap_path, saliency)
             if args.export_nifti:
                 _export_heatmap(saliency, np.asarray(image_meta.affine), image_path, nifti_path)
             summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")

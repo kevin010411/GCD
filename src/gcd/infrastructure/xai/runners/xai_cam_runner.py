@@ -28,6 +28,7 @@ class XaiCamRunRequest:
     n2: int = 999
     method_params: Mapping[str, object] | None = None
     logger: Callable[[str], None] | None = None
+    retain_fused_logits: bool = False
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class XaiCamRunResult:
     layers: dict[str, int]
     cam: torch.Tensor
     model_output: torch.Tensor
+    fused_logits: torch.Tensor | None = None
 
 
 class XaiCamRunner:
@@ -149,6 +151,8 @@ class XaiCamRunner:
 
         prediction_dtype = self._prediction_dtype(model_out.shape[1])
         model_output = torch.argmax(model_out, dim=1)[0].to(prediction_dtype)
+        fused_logits = (model_out[0].permute(0, *(axis + 1 for axis in request.permute))
+                        if request.retain_fused_logits else None)
         del model_out
 
         return XaiCamRunResult(
@@ -156,6 +160,7 @@ class XaiCamRunner:
             layers=layers,
             cam=cam.permute(*request.permute),
             model_output=model_output.permute(*request.permute),
+            fused_logits=fused_logits,
         )
 
     @staticmethod

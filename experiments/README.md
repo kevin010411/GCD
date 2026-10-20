@@ -158,12 +158,14 @@ uv run python -m experiments.benchmark `
   --model-config config/model/xai_hw_acdc.py `
   --checkpoint D:/WSL/xai_hw/assignment/colab/checkpoint/best_model.pth `
   --case patient103 data/patient103.nii.gz data/patient103_gt.nii.gz `
-  --methods gradcam_L3 scorecam_L3 multilayer_layercam `
+  --methods gradcam scorecam multilayer_layercam `
   --class-id 1 --steps 21 --preserve-answer --export-nifti `
   --output output/benchmark
 ```
 
-重複 `--case ID IMAGE LABEL` 可增加案例；`--methods all` 執行現有方法組合。
+重複 `--case ID IMAGE LABEL` 可增加案例；`--methods all` 執行四種 CAM × 全部選定層。
+指定 `--layers`，或使用 cfg 的 `benchmark.layers`／`default_layer`。
+`--profile` 與舊版 L1/L2/L3 方法名稱已移除；`--dry-run` 會驗證層名稱。
 不同模型需指定對應 `--layers L1 L2 L3`，不假設任意模型有相同 decoder。
 完整 protocol／方法說明及歷史比較見 [XAI_BENCHMARK.md](docs/XAI_BENCHMARK.md)。
 批量輸出保留各案例結果與跨案例平均；不能混合不同 cfg／擾動協定的 AUC。

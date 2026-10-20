@@ -10,6 +10,6 @@ model = dict(
     deep_sup=True,
     res_block=True,
 )  # 模型
-ckpt = "checkpoint/inception_resca.pth"  # 權重檔
+ckpt = "checkpoint/mwhs_60_20_20_fold3/inception_resca.pth"  # 權重檔
 default_layer = "decoder1"  # 預設 CAM 層
 

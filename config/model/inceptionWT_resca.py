@@ -9,6 +9,6 @@ model = dict(
     skip_encoder_name="wf",
     deep_sup=True,
 )  # 模型
-ckpt = "checkpoint/inceptionWT_resca.pth"  # 權重檔
+ckpt = "checkpoint/mwhs_60_20_20_fold3/inceptionWT_resca.pth"  # 權重檔
 default_layer = "decoder1"  # 預設 CAM 層
 

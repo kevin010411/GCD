@@ -35,7 +35,6 @@ patient0016、`decoder 2`、class 1 和 tile 設定。
 uv run python -m experiments.benchmark `
   --model-config config/model/xai_hw_acdc.py `
   --checkpoint "D:/WSL/xai_hw/assignment/colab/checkpoint/best_model.pth" `
-  --profile xai_hw_acdc `
   --case patient103 "data/patient103_frame01.nii.gz" "data/patient103_frame01_gt.nii.gz" `
   --case patient121 "data/patient121_frame01.nii.gz" "data/patient121_frame01_gt.nii.gz" `
   --case patient131 "data/patient131_frame01.nii.gz" "data/patient131_frame01_gt.nii.gz" `
@@ -45,16 +44,18 @@ uv run python -m experiments.benchmark `
 ```
 
 模型、checkpoint、前處理、滑窗和連通元件全部由 `--model-config` 決定；
-`--profile` 現在僅是輸出標籤，不會偷偷覆寫 cfg。`xai_hw_acdc.py` 已包含
+`--profile` 已移除；實驗協定由 cfg 決定。`xai_hw_acdc.py` 已包含
 完整 MONAI UNet 與 checkpoint 路徑，省略 `--checkpoint` 即使用 cfg 權重。GCD 模型可用
-`--layers L1 L2 L3` 指定 `xai_layer_targets` 中的別名或完整 module path；
-後綴 `:input` 表示擷取該 module 的輸入。ACDC cfg 的 `benchmark.feature_layers` 預設採用
-最後三個 `Conv3d` 中排除輸出層的 `[-4:-1]` 規則。GCD 的 UNet 預設用
-`decoder 1:input`、`decoder 2`、`decoder 3`，讓 L1 對應最後輸出前的
-高維特徵。也可以明確指定 `decoder 1` 的**輸出**作 ScoreCAM 空間遮罩；
+`--layers` 指定一個以上的 `xai_layer_targets` 別名或完整 module path；
+後綴 `:input` 表示擷取該 module 的輸入。選層優先序為 CLI／呼叫端指定、
+cfg 的 `benchmark.layers`、cfg 的 `default_layer`。ACDC cfg 已明列原本三層的
+實際路徑，不再透過模型類型或最後三個 Conv3d 隱含選層。
+也可以明確指定 `decoder 1` 的**輸出**作 ScoreCAM 空間遮罩；
 這只有 class 數量那麼多個 channel，與 `decoder 1:input` 是不同實驗。
 其他 GCD 架構請
-明確指定三層。應在結果 `summary.json` 確認實際路徑。
+明確指定所需層。`--dry-run` 會建立 CPU 模型結構並驗證 layer，
+不載入 checkpoint 內容、不執行推論；無效層會附上可用 layer 清單。
+應在結果 `summary.json` 確認實際路徑。
 `--roi X Y Z`、`--overlap`、`--sw-batch-size` 可覆寫推論設定。
 
 既有的 內部舊 runner（已非對外入口） 也能在 `XaiMethods` 使用同一個 tiled
@@ -63,20 +64,23 @@ heatmap 產生器，例如：
 ```python
 XaiMethods = [dict(
     type="BenchmarkTiledCamMethod",
-    id="scorecam_l1_tiled",
-    method="scorecam_L1",
+    id="scorecam_decoder_tiled",
+    method="scorecam@decoder 1:input",
+    layers=["decoder 1:input"],
     target_class=[1],
     score_batch_size=4,
 )]
 ```
 
-可另外填入 `layers=[L1, L2, L3]` 指定三個**不同**的有效 feature layer；
-GCD UNet 省略時採上述 decoder 選層；ACDC cfg 採上述 Conv3d 規則，其他模型須指定。內部舊 runner（已非對外入口）
+可填入 `layers` 指定有效 feature layer；省略時使用與 benchmark CLI 相同的
+cfg 選層規則。每個 `BenchmarkTiledCamMethod` 只產生一張熱圖，
+多層時請指定 `方法@層`，或明確使用 `multilayer_*` 融合方法；CAM 協定由 cfg 傳入。
+內部舊 runner（已非對外入口）
 會照它自己的前處理與
 `XaiMetrics` 設定評分，因此需要與 `xai_hw` 比對數值時，應使用本頁的
-`benchmark` 入口及相容 profile。
+`benchmark` 入口及相同 cfg 協定。
 
-方法包括四種 CAM 的 L1～L3：`gradcam`、`hirescam`、`layercam`、
+方法包括四種 CAM：`gradcam`、`hirescam`、`layercam`、
 `scorecam`；三個多層候選：`multilayer_gradcam`、`multilayer_hirescam`、
 `multilayer_layercam`；以及 `prediction_logits_minmax`、
 `prediction_mask_binary`、`prediction_distance_prior` 控制組。多層 CAM
@@ -86,16 +90,18 @@ GCD UNet 省略時採上述 decoder 選層；ACDC cfg 採上述 Conv3d 規則，
 每個 run 以輸入檔大小／修改時間、設定及實作檔 hash 建立專屬目錄；已完成的
 病例／方法會續跑，`--force` 可重算。輸出含 `protocol.json`、
 `metrics_by_case.csv`、`metrics_mean.csv`、每方法的 `curve.csv`、
-`summary.json`、`heatmap_model_space.npy`；`--export-nifti` 另輸出
-`heatmap_original_space.nii.gz`，可在原 CT 幾何空間開啟。熱圖是 0–1
+`summary.json`，以及預設保存的 `heatmap_original_space.nii.gz`，
+可在原 CT 幾何空間開啟。不再保存模型空間 `.npy`。熱圖是 0–1
 重要性值，不是 CT 強度。`--preserve-answer` 另計算完全保護 GT class voxel
 的插入／刪除曲線，與標準曲線分開標記。
 
-每個病例同時保存 `prediction_model_space.npy`；使用 `--export-nifti` 時，
-另保存病例目錄中的 `prediction_original_space.nii.gz`。這是全部類別的整數
+每個病例預設保存 `prediction_original_space.nii.gz`，不再保存
+`prediction_model_space.npy`。這是全部類別的整數
 分割 label map，包含背景，並依 cfg 套用連通元件後處理。以最近鄰插值還原
 到原始影像 shape／affine，不做 min-max 正規化，也不使用 CAM 的 class 1
 顯示門檻。每病例保存一次，不隨 CAM 方法或層級重複保存。
+`--export-nifti` 預設開啟；使用 `--no-export-nifti` 時只保存 JSON／CSV 紀錄，
+不保存熱圖或預測影像。模型空間仍用於記憶體中的計算與評估，不寫入磁碟。
 
 主要行為指標是原標籤 `standard_insertion_relative_gt_dice_auc`；同一輪
 擾動還輸出 raw GT Dice、GT IoU、prediction consistency Dice、固定完整輸入
@@ -142,3 +148,38 @@ smoke test，AUC `0.5` 沒有辨識力，不能拿來宣稱行為指標改善。
 patient0016／GCD checkpoint、32 個 tile，class-logit 遮罩有 91 次有效
 masked forward，輸出的 NIfTI 最大值為 1、非零 voxel 數為 18,061,150；
 它確實可以產生熱圖，但仍須獨立評估該熱圖的定位與忠實度。
+# Named feature layers
+
+`experiments/run_multilayer.ps1` 支援多案例，修改 `$Cases` 清單，例如：
+
+```powershell
+$Cases = @(
+    @{ Id = 'patient0042'; Image = 'data/mwhs/patient0042.nii.gz' }
+    @{ Id = 'patient0057'; Image = 'data/mwhs/patient0057.nii.gz' }
+)
+```
+
+案例必須使用不同 Id。腳本只呼叫 Python，驗證與錯誤訊息由 Python 負責。
+CLI 的 `--output` 可省略：單案例預設 `output/<案例>_<cfg檔名>_cam`，
+多案例預設 `output/multicase_<cfg檔名>_cam`；同一實驗內按案例建立子目錄。
+runtime cache 由 Python 入口配置，PowerShell 不需要另外設定。
+
+benchmark 內建 tqdm，顯示案例、熱圖、CAM 視窗與 ScoreCAM 通道批次的進度、
+耗時及剩餘時間估計。預測／前處理另有階段訊息；命中快取的熱圖也計入完成數。
+使用 `--no-progress` 可關閉進度列。PowerShell 或 notebook 只需呼叫入口，
+不需要自行維護進度計數。
+
+`--layers` accepts one or more actual model aliases or module paths. For example:
+`--layers "encoder 1" "encoder 2" "encoder 3" bottleneck "decoder 1" "decoder 2" "decoder 3"`
+with `--methods gradcam hirescam scorecam` generates all 21 combinations.
+To select a specific combination, use `--methods "gradcam@encoder 1"`.
+UNet3D exposes `bottleneck` as an alias for its bottom block.
+
+Protocol and CSV method names contain the exact layer, e.g. `gradcam@encoder 1`.
+Output directories replace spaces and separators with underscores, e.g.
+`gradcam_encoder_1/heatmap_original_space.nii.gz`. Legacy `gradcam_L1` arguments
+are rejected; use `gradcam@encoder 1` instead. `all` expands the four CAM families
+across every selected layer (7 layers produce 28 maps). Multi-layer fusion and
+prediction controls must be requested explicitly. Existing output files
+are preserved; implementation/protocol changes create a new run directory.
+The editable PowerShell entrypoint is `experiments/run_multilayer.ps1`.

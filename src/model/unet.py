@@ -244,10 +244,11 @@ class UNet(nn.Module):
         block_path = "model"
         depth = len(self.channels) - 1
         for index in range(1, depth + 1):
-            targets[f"encoder {index}"] = f"{block_path}.0"
-            targets[f"decoder {index}"] = f"{block_path}.2"
+            targets[f"encoder{index}"] = f"{block_path}.0"
+            targets[f"decoder{index}"] = f"{block_path}.2"
             if index < depth:
                 block_path = f"{block_path}.1.submodule"
+        targets["bottleneck"] = f"{block_path}.1.submodule"
         return targets
 
     def _get_connection_block(

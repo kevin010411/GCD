@@ -10,8 +10,23 @@ ACDC 預設 96×96×32。base.py 與頂層 size/stride/spacing/permute 已移除
 legacy／legacy_four_tile 策略與 legacy_window padding 不再支援，舊 cfg 必須明確遷移。
 這會改變原先四窗方法的覆蓋及一般 GCD 的 padding；舊數據不可視為同一協定。
 UI 所有 tiled XAI 統一使用 sliding_window；
-ACDC cfg 指定所有方法採 sliding_window。模型選單中的 xai_hw 權重預設使用 Main 路徑，
-在 Windows 使用時需將 ckpt 改成可存取的本機路徑。
+ACDC cfg 指定所有方法採 sliding_window。模型選單中的 xai_hw 權重使用相對於
+GCD 根目錄的 `checkpoint/acdc_60_20_20_fold1/unet3d.pth`。
+
+2026-10-20 本機 checkpoint 盤點：現有一般 4 類模型權重位於
+`checkpoint/mwhs_60_20_20_fold3/`。資料夾名稱不能作為 8 類權重的依據；
+`*_mmwhs` 的 8 類設定仍需各自對應的權重。缺檔的 CoTr、UNETR、
+UNetIRC no-CBAM 與 8 類模型保留原設定及登錄，`enabled=false`，不顯示於選單。
+補齊正確權重並更新 cfg 後，先驗證再啟用。從 GCD 根目錄執行：
+
+```powershell
+uv --cache-dir .uv-cache run --offline --no-sync python tools/audit_checkpoints.py
+```
+
+腳本解析全部 `config/model/*.py`（包含 legacy 繼承），在 CPU 上建構模型並
+以 `strict=True` 載入參數；結果寫入 `output/checkpoint_audit.json`。
+任何啟用模型缺檔或不相容時退出碼為 1，停用模型的缺檔仍會列入報告。
+此檢查驗證參數相容性，不代表資料集來源、前處理或推論品質已驗證。
 
 2026-10-01 四窗移除驗證：Main 中 142 個相關測試通過，包含全部模型 cfg 的
 繼承／引擎設定載入、矩形 ROI padding 與舊策略拒絕。patient103/class1/L3 的

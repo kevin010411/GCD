@@ -13,9 +13,20 @@ UI 與 `experiments.benchmark` 讀取相同的 `cam_protocol`；未設定時維�
 `config/model/xai_hw_acdc_legacy_ui.py`。兩者共用模型、checkpoint、前處理與滑窗；
 舊 UI cfg 並非還原歷史版本所有推論／前處理差異。
 
-UNet3D 與 UNetCNX 也有對應的舊 UI 協定 cfg：
-`config/model/unet_3d_legacy_ui.py`、`config/model/unetcnx_legacy_ui.py`。
-分別繼承原本的 `unet_3d.py`、`unetcnx.py`，保留 checkpoint、前處理、滑窗與預設 layer。
+以下模型也有對應的舊 UI 協定 cfg，各自繼承原模型 cfg，保留模型結構、
+checkpoint、前處理、滑窗與預設 layer：
+
+| 模型 | 舊 UI 協定 cfg | 繼承來源 |
+| --- | --- | --- |
+| UNet3D | `config/model/unet_3d_legacy_ui.py` | `unet_3d.py` |
+| nnUNetr（DynUNet） | `config/model/nn_unetr_legacy_ui.py` | `nn_unetr.py` |
+| SwinUNETR | `config/model/swin_unetr_legacy_ui.py` | `swin_unetr.py` |
+| UNetIRC | `config/model/unet_irc_legacy_ui.py` | `unet_irc.py` |
+| UNetCNX | `config/model/unetcnx_legacy_ui.py` | `unetcnx.py` |
+| WISNET | `config/model/wisnet_legacy_ui.py` | `wisnet.py` |
+
+`run_multilayer.ps1` 可透過 `-ModelConfig @(...)` 依序執行多個 cfg；
+其 `-LayerNames` 清單共用於所有 cfg，需使用各模型皆支援的層名稱，否則分開執行。
 
 任意模型 cfg 可直接加上以下內容（可獨立修改每一欄）：
 

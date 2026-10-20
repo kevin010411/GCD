@@ -3,11 +3,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import unittest
 from unittest.mock import patch
+import json
 
 from PyQt6.QtTest import QSignalSpy
 from PyQt6.QtWidgets import QApplication, QDialog, QDialogButtonBox
 
-from src.gcd.infrastructure.model_catalog import load_model_catalog
+from src.gcd.infrastructure.model_catalog import DEFAULT_MODEL_CATALOG
 from src.gcd.presentation.qt.model_selector import ModelSelectionDialog, ModelSelectorCombo
 
 
@@ -15,7 +16,13 @@ class ModelSelectorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
-        cls.options = load_model_catalog()
+        # Exercise filters across the full metadata, independent of which
+        # checkpoints are installed/enabled on this machine.
+        entries = json.loads(DEFAULT_MODEL_CATALOG.read_text(encoding="utf-8"))["models"]
+        cls.options = [
+            {**entry, "path": str(DEFAULT_MODEL_CATALOG.parent / entry["config"])}
+            for entry in entries
+        ]
 
     def setUp(self):
         self.dialog = ModelSelectionDialog(self.options, self.options[0]["path"])

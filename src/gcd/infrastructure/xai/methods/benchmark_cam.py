@@ -14,10 +14,59 @@ from itertools import product
 import numpy as np
 import torch
 import torch.nn.functional as F
+from tqdm.auto import tqdm
 from ..cam_protocol import resolve_cam_protocol, target_score
 
 
 FAMILIES = ("gradcam", "hirescam", "layercam", "scorecam")
+CONTROLS = ("prediction_logits_minmax", "prediction_mask_binary", "prediction_distance_prior")
+MULTILAYER_METHODS = tuple(f"multilayer_{family}" for family in FAMILIES[:3])
+
+
+def config_value(cfg, key, default=None):
+    getter = getattr(cfg, "get", None)
+    return getter(key, default) if callable(getter) else getattr(cfg, key, default)
+
+
+def resolve_layer_names(cfg, requested=None):
+    """明確優先序：呼叫端 layers、cfg benchmark.layers、cfg default_layer。"""
+    names = requested
+    if names is None:
+        names = config_value(config_value(cfg, "benchmark", {}), "layers")
+    if names is None:
+        names = config_value(cfg, "default_layer")
+    if isinstance(names, str):
+        names = (names,)
+    if not names:
+        raise ValueError("請指定 --layers、cfg benchmark.layers 或 cfg default_layer；不再自動選取最後三層。")
+    names = tuple(names)
+    if any(not isinstance(name, str) or not name.strip() or "@" in name for name in names):
+        raise ValueError("Layer 名稱必須是非空字串，且不可包含 @。")
+    if len(names) != len(set(names)):
+        raise ValueError("Layer 名稱不可重複。")
+    return names
+
+
+def expand_methods(requested, layer_names):
+    """all 僅展開四種 CAM × 全部選定層；融合方法及對照組需明確指定。"""
+    result = []
+    for method in requested:
+        if method == "all":
+            result.extend(f"{family}@{name}" for family in FAMILIES for name in layer_names)
+        elif method in FAMILIES:
+            result.extend(f"{method}@{name}" for name in layer_names)
+        elif "@" in method:
+            family, name = method.split("@", 1)
+            if family not in FAMILIES or name not in layer_names:
+                raise ValueError(f"Unknown method/layer: {method}")
+            result.append(method)
+        elif method in CONTROLS or method in MULTILAYER_METHODS:
+            result.append(method)
+        else:
+            raise ValueError(f"Unknown method: {method}；舊版 L1/L2/L3 已停用，請改用 方法@實際層名稱。")
+    if not result or len(result) != len(set(result)):
+        raise ValueError("methods must be nonempty and unique")
+    return tuple(result)
 
 
 @dataclass(frozen=True)
@@ -31,18 +80,34 @@ def feature_layers(model: torch.nn.Module, names: tuple[str, ...] | None = None)
     if names:
         targets = getattr(model, "xai_layer_targets", {})
         layers = []
+        missing = []
         for name in names:
             base, suffix = (name[:-6], ":input") if name.endswith(":input") else (name, "")
-            module = model.get_submodule(targets.get(base, base))
+            try:
+                module = model.get_submodule(targets.get(base, base))
+            except AttributeError:
+                missing.append(name)
+                continue
             layers.append((name, LayerTap(module, bool(suffix))))
+        if missing:
+            available = dict(targets) or {
+                path: path for path, _ in model.named_modules() if path
+            }
+            options = "\n".join(f"  {alias} -> {path}" for alias, path in available.items())
+            raise ValueError(
+                f"模型 {type(model).__name__} 找不到以下 layer：{', '.join(missing)}\n"
+                f"可用 layer（別名 -> 模組路徑）：\n{options}\n"
+                "請同步修改腳本的 ModelConfig 與 LayerNames；"
+                "也可指定完整模組路徑，或在層名稱後加 :input 擷取輸入。"
+            )
     else:
         convolutions = [(name, module) for name, module in model.named_modules()
                         if isinstance(module, torch.nn.Conv3d)]
         if len(convolutions) < 4:
             raise ValueError("Auto layer selection requires at least four Conv3d modules")
         layers = [(name, LayerTap(module)) for name, module in convolutions[-4:-1]]
-    if len(layers) != 3 or len({(id(tap.module), tap.capture_input) for _, tap in layers}) != 3:
-        raise ValueError("Specify three distinct feature layers in L1, L2, L3 order")
+    if not layers or len({(id(tap.module), tap.capture_input) for _, tap in layers}) != len(layers):
+        raise ValueError("Specify distinct feature layers")
     return layers
 
 
@@ -114,7 +179,7 @@ def _capture(model, layer, window, *, gradient: bool, class_id: int, target, red
 
 
 def patch_cam(model, layer, window, class_id: int, target, family: str,
-              score_batch_size: int = 16, cam_protocol=None):
+              score_batch_size: int = 16, cam_protocol=None, *, show_progress=False):
     protocol = resolve_cam_protocol(cam_protocol)
     if not bool(target.any()):
         return torch.zeros(window.shape[-3:], device=window.device)
@@ -134,7 +199,9 @@ def patch_cam(model, layer, window, class_id: int, target, family: str,
         count = target_float.sum().clamp_min(1.0)
         scores = []
         with torch.inference_mode():
-            for masked in (window * masks[:, None]).split(score_batch_size):
+            batches = (window * masks[:, None]).split(score_batch_size)
+            for masked in tqdm(batches, desc="ScoreCAM channel batches", unit="batch",
+                               position=3, leave=False, disable=not show_progress):
                 logits = _logits(model(masked))
                 scores.append((logits[:, class_id] * target_float).sum(dim=(-3, -2, -1)) /
                               (count if protocol["reduction"] == "mean" else 1.0))
@@ -170,7 +237,8 @@ def normalize(array):
 def generate(model, image: torch.Tensor, full_logits: torch.Tensor, class_id: int,
              method: str, layers, roi: tuple[int, ...], overlap: float,
              score_batch_size: int = 16, spacing: tuple[float, ...] = (1., 1., 1.),
-             blend_mode: str = "gaussian", sigma_scale=0.125, cam_protocol=None):
+             blend_mode: str = "gaussian", sigma_scale=0.125, cam_protocol=None,
+             show_progress=False, target_mask=None):
     """Return a normalized map in the exact model input grid."""
     if method == "prediction_logits_minmax":
         return normalize(full_logits[0, class_id].detach().cpu().numpy())
@@ -187,26 +255,40 @@ def generate(model, image: torch.Tensor, full_logits: torch.Tensor, class_id: in
         if family not in FAMILIES[:3]:
             raise ValueError(f"Unsupported multi-layer method: {method}")
         selected = [layer for _, layer in layers]
-    else:
-        family, suffix = method.rsplit("_L", 1)
-        if family not in FAMILIES or suffix not in {"1", "2", "3"}:
+    elif "@" in method:
+        family, layer_name = method.split("@", 1)
+        if family not in FAMILIES:
             raise ValueError(f"Unknown method: {method}")
-        selected = [layers[int(suffix) - 1][1]]
+        selected = [tap for name, tap in layers if name == layer_name]
+        if len(selected) != 1:
+            raise ValueError(f"Unknown or ambiguous layer: {layer_name}")
+    else:
+        raise ValueError(f"Unknown method: {method}; use family@layer instead of L1/L2/L3")
     shape = tuple(image.shape[-3:])
+    if target_mask is not None:
+        target_mask = torch.as_tensor(target_mask, device=image.device, dtype=torch.bool)
+        if tuple(target_mask.shape) != shape:
+            raise ValueError("Fixed target mask must match the model input grid")
     accum = torch.zeros(shape, device=image.device, dtype=torch.float32)
     coverage = torch.zeros_like(accum)
     if blend_mode not in {"constant", "gaussian"}:
         raise ValueError(f"Unsupported blend mode: {blend_mode}")
     importance = (gaussian_importance(roi, image.device, sigma_scale)
                   if blend_mode == "gaussian" else torch.ones(roi, device=image.device))
-    for spatial in window_slices(shape, roi, overlap):
+    windows = list(window_slices(shape, roi, overlap))
+    for spatial in tqdm(windows, desc="CAM windows", unit="window", position=2,
+                        leave=False, disable=not show_progress):
         window = image[(slice(None), slice(None), *spatial)]
         target = prediction[spatial] == class_id
-        if protocol["target_region"] == "tile_prediction":
+        if target_mask is not None:
+            target = target_mask[spatial]
+        elif protocol["target_region"] == "tile_prediction":
             with torch.inference_mode():
                 target = _logits(model(window)).argmax(dim=1)[0] == class_id
+        progress_options = {"show_progress": True} if show_progress else {}
         local = torch.stack([patch_cam(model, layer, window, class_id, target, family,
-                                       score_batch_size, protocol) for layer in selected]).mean(dim=0)
+                                       score_batch_size, protocol, **progress_options)
+                             for layer in selected]).mean(dim=0)
         accum[spatial] += local.float() * importance
         coverage[spatial] += importance
     return normalize((accum / coverage.clamp_min(1e-8)).relu().detach().cpu().numpy())

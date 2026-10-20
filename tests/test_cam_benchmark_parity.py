@@ -38,6 +38,61 @@ class ToyModel(torch.nn.Module):
 
 
 class CamBenchmarkParityTests(unittest.TestCase):
+    def test_progress_reports_windows_and_score_batches_without_changing_values(self):
+        from unittest.mock import patch
+        model = ToyModel().eval()
+        image = torch.ones(1, 1, 3, 3, 3)
+        layers = feature_layers(model, ('a',))
+        with torch.no_grad():
+            logits = model(image)
+        expected = generate(model, image, logits, 1, 'scorecam@a', layers,
+                            (2, 2, 2), .25, score_batch_size=1)
+        events = []
+        def progress(iterable, **options):
+            events.append((options['desc'], len(iterable), options['disable']))
+            return iterable
+        with patch('src.gcd.infrastructure.xai.methods.benchmark_cam.tqdm', side_effect=progress):
+            actual = generate(model, image, logits, 1, 'scorecam@a', layers,
+                              (2, 2, 2), .25, score_batch_size=1, show_progress=True)
+        np.testing.assert_array_equal(actual, expected)
+        self.assertIn(('CAM windows', 8, False), events)
+        self.assertEqual(events.count(('ScoreCAM channel batches', 3, False)), 8)
+
+    def test_progress_reports_windows_and_score_batches_without_changing_values(self):
+        from unittest.mock import patch
+        model = ToyModel().eval()
+        image = torch.ones(1, 1, 3, 3, 3)
+        layers = feature_layers(model, ('a',))
+        with torch.no_grad():
+            logits = model(image)
+        expected = generate(model, image, logits, 1, 'scorecam@a', layers,
+                            (2, 2, 2), .25, score_batch_size=1)
+        events = []
+        def progress(iterable, **options):
+            events.append((options['desc'], len(iterable), options['disable']))
+            return iterable
+        with patch('src.gcd.infrastructure.xai.methods.benchmark_cam.tqdm', side_effect=progress):
+            actual = generate(model, image, logits, 1, 'scorecam@a', layers,
+                              (2, 2, 2), .25, score_batch_size=1, show_progress=True)
+        np.testing.assert_array_equal(actual, expected)
+        self.assertIn(('CAM windows', 8, False), events)
+        self.assertEqual(events.count(('ScoreCAM channel batches', 3, False)), 8)
+
+    def test_invalid_layers_report_all_missing_names_and_available_aliases(self):
+        model = ToyModel()
+        model.xai_layer_targets = {'encoder1': 'a', 'decoder1': 'b'}
+        with self.assertRaises(ValueError) as caught:
+            feature_layers(model, ('decoder 1', 'missing:input', 'encoder1'))
+        message = str(caught.exception)
+        for expected in ('ToyModel', 'decoder 1', 'missing:input',
+                         'encoder1 -> a', 'decoder1 -> b', 'LayerNames'):
+            self.assertIn(expected, message)
+
+    def test_invalid_layer_without_aliases_lists_module_paths(self):
+        model = torch.nn.Sequential(torch.nn.Conv3d(1, 2, 1))
+        with self.assertRaisesRegex(ValueError, '0 -> 0'):
+            feature_layers(model, ('missing',))
+
     @classmethod
     def setUpClass(cls):
         cls.previous_threads = torch.get_num_threads()
@@ -82,7 +137,7 @@ class CamBenchmarkParityTests(unittest.TestCase):
             for family in ("gradcam", "hirescam", "layercam", "scorecam"):
                 for index, (name, _) in enumerate(layers, 1):
                     with self.subTest(blend=blend, family=family, layer=name, protocol=protocol):
-                        expected = generate(model, image, logits, 1, f"{family}_L{index}", layers, roi, .25,
+                        expected = generate(model, image, logits, 1, f"{family}@{name}", layers, roi, .25,
                                             score_batch_size=1, blend_mode=blend, cam_protocol=protocol)
                         params = {"_selected_layer": name, "_objective_id": "predicted_target_mask",
                                   "_blend_mode": blend, "_sw_batch_size": 2, "_overlap": .25,

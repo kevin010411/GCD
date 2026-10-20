@@ -106,6 +106,33 @@ class ModelRuntimeLoaderTests(unittest.TestCase):
         self.assertEqual(suffix, "model_load_error")
         self.assertEqual(payload["missing_keys"], ["a"])
         self.assertEqual(payload["unexpected_keys"], ["b"])
+        self.assertIn("Missing keys (1)", str(raised.exception))
+        self.assertIn("  - a", str(raised.exception))
+        self.assertIn("Unexpected keys (1)", str(raised.exception))
+        self.assertIn("  - b", str(raised.exception))
+        self.assertIn("Checkpoint: checkpoint.pt", payload["details"])
+
+    def test_mismatch_without_error_store_lists_layers_and_shapes(self) -> None:
+        cfg = _Cfg()
+        cfg.inference = {"device": "cpu"}
+        for checkpoint, expected in [
+            ({"extra.weight": torch.ones(1)}, ["Missing keys (2)", "  - weight", "  - bias",
+                                                   "Unexpected keys (1)", "  - extra.weight"]),
+            ({"weight": torch.ones(3, 1), "extra.weight": torch.ones(1)},
+             ["Missing keys (1)", "  - bias", "Unexpected keys (1)", "  - extra.weight",
+              "size mismatch for weight", "torch.Size([3, 1])", "torch.Size([2, 1])"]),
+        ]:
+            with (
+                self.subTest(expected=expected),
+                patch("src.gcd.infrastructure.xai.runtime.model_runtime_loader.os.path.exists", return_value=True),
+                patch("torch.load", return_value={"state_dict": checkpoint}),
+                self.assertRaises(ModelLoadStateDictError) as raised,
+            ):
+                ModelRuntimeLoader(build_model=lambda _: torch.nn.Linear(1, 2)).load(cfg)
+            message = str(raised.exception)
+            for detail in ["Checkpoint: checkpoint.pt", "Model: Linear", "Config: config.py", *expected]:
+                self.assertIn(detail, message)
+            self.assertEqual(raised.exception.error_file, "")
 
 
 if __name__ == "__main__":

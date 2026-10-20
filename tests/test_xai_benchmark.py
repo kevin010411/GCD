@@ -1,6 +1,7 @@
 """Protocol checks for the tiled, model-space XAI benchmark."""
 
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,6 +13,28 @@ from experiments.src.xai_design import BenchmarkTiledCamMethod, XaiExecutionCont
 
 
 class BenchmarkProtocolTests(unittest.TestCase):
+    def test_adapter_resolves_named_layer_and_forwards_legacy_protocol(self):
+        from mmengine import Config
+        cfg = Config(dict(default_layer='0', model=dict(type='Toy'),
+                          inference=dict(roi_size=(2, 2, 2), overlap=.25),
+                          preprocessing=dict(spacing=(1., 1., 1.)),
+                          cam_protocol=dict(target_region='tile_prediction', reduction='sum',
+                                            relu_stage='after_fusion')))
+        context = XaiExecutionContext(
+            batch=torch.ones((1, 1, 2, 2, 2)),
+            model=torch.nn.Sequential(torch.nn.Conv3d(1, 2, 1)), predictor=None,
+            target_class=1, target_mask=torch.ones((2, 2, 2)), cfg=cfg,
+            dataset_context={'baseline_logits': torch.zeros((1, 2, 2, 2, 2))})
+        with patch('experiments.src.xai.benchmark_cam.generate',
+                   return_value=np.zeros((2, 2, 2), np.float32)) as generated:
+            _, metadata = BenchmarkTiledCamMethod(id='cam', method='gradcam@0').explain(context)
+            self.assertEqual(metadata['benchmark_method'], 'gradcam@0')
+            self.assertEqual(generated.call_args.kwargs['cam_protocol'], cfg.cam_protocol)
+            _, metadata = BenchmarkTiledCamMethod(id='cam', method='gradcam').explain(context)
+            self.assertEqual(metadata['benchmark_method'], 'gradcam@0')
+        with self.assertRaisesRegex(ValueError, 'L1/L2/L3'):
+            BenchmarkTiledCamMethod(id='old', method='gradcam_L1').explain(context)
+
     def test_dense21_covers_small_structures_and_full_interval(self):
         points = fractions(21)
         self.assertEqual(len(points), 21)

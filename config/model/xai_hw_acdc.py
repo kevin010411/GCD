@@ -20,9 +20,13 @@ model = dict(
     bias=True,
     adn_ordering="NDA",
 )
-# Shared-container default; override ckpt for other filesystem layouts.
-ckpt = "D:/KevinFu/GCD/checkpoint/acdc_60_20_20_fold1/unet3d.pth"
-benchmark = dict(feature_layers="last-three-conv")
+# Relative to the GCD project root, like the other model configs.
+ckpt = "checkpoint/acdc_60_20_20_fold1/unet3d.pth"
+benchmark = dict(layers=[
+    "model.1.submodule.1.submodule.1.submodule.conv.unit2.conv",
+    "model.1.submodule.1.submodule.2.1.conv.unit0.conv",
+    "model.1.submodule.2.1.conv.unit0.conv",
+])
 XaiMethods = []
 XaiMetrics = []
 XaiAnswer = None
