@@ -183,6 +183,11 @@ class MainWindowView(QMainWindow):
 
         self.workspace = WorkspaceHost()
         self.renderer = self.workspace
+        self.background_combo.currentIndexChanged.connect(
+            lambda _index: self.workspace.set_background_color(
+                self.background_combo.currentData()
+            )
+        )
         body.addWidget(self.workspace, 1)
 
         self.inspector_frame = QFrame()
@@ -268,6 +273,15 @@ class MainWindowView(QMainWindow):
         self.workbench_menu.addAction(self.layout_action_3d_only)
         self.workbench_menu.addAction(self.layout_action_compare)
         layout.addWidget(self.workbench_button)
+
+        background_label = QLabel("3D Background")
+        self.background_combo = QComboBox()
+        self.background_combo.addItem("Black / 黑底", (0.0, 0.0, 0.0))
+        self.background_combo.addItem("White / 白底", (1.0, 1.0, 1.0))
+        self.background_combo.setToolTip("Set the background of all 3D views")
+        background_label.setBuddy(self.background_combo)
+        layout.addWidget(background_label)
+        layout.addWidget(self.background_combo)
 
         self.inspector_toggle_button = QPushButton("Inspector")
         self.inspector_toggle_button.setCheckable(True)

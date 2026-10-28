@@ -1857,6 +1857,7 @@ class WorkspaceHost(QWidget):
         self._last_volume_render_request = None
         self._rotation_speed = 0.5
         self._rotation_requested = False
+        self._background_color = (0.0, 0.0, 0.0)
         self._plane_state: dict[str, object] = {
             "enabled": False,
             "visible": False,
@@ -1899,10 +1900,16 @@ class WorkspaceHost(QWidget):
     def _ensure_workspace_renderer(self, workspace: ViewerWorkspace) -> None:
         workspace.ensure_3d_viewer()
         renderer = workspace.renderer
+        renderer.set_background_color(self._background_color, render=False)
         renderer.set_plane_interaction_handler(
             lambda state, source=renderer: self._on_plane_interacted(source, state)
         )
         renderer.set_plane_state(self._plane_state, render=False)
+
+    def set_background_color(self, color) -> None:
+        self._background_color = tuple(color)
+        for workspace in self._initialized_workspaces():
+            workspace.renderer.set_background_color(self._background_color)
 
     def _on_plane_interacted(self, source_renderer, state: dict[str, object]) -> None:
         self._plane_state = dict(state)

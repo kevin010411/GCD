@@ -283,6 +283,8 @@ class VtkVolumeRenderer:
 
         self.vtk_widget = vtk_widget
         self.renderer = vtkRenderer()
+        self.background_color = (0.0, 0.0, 0.0)
+        self.renderer.SetBackground(*self.background_color)
         self.render_window = self.vtk_widget.GetRenderWindow()
         self.render_window.AddRenderer(self.renderer)
         self.render_window.SetNumberOfLayers(2)
@@ -366,6 +368,26 @@ class VtkVolumeRenderer:
             "LeftButtonReleaseEvent", self._on_left_button_release, 1.0
         )
 
+    def set_background_color(self, color, *, render: bool = True) -> None:
+        self.background_color = tuple(float(value) for value in color)
+        self.renderer.SetBackground(*self.background_color)
+        self.renderer.GradientBackgroundOff()
+        self._update_axes_label_color()
+        if render:
+            self.render()
+
+    def _update_axes_label_color(self) -> None:
+        foreground = 0.0 if sum(self.background_color) > 1.5 else 1.0
+        axes = self.orientation_widget.GetOrientationMarker()
+        for caption in (
+            axes.GetXAxisCaptionActor2D(),
+            axes.GetYAxisCaptionActor2D(),
+            axes.GetZAxisCaptionActor2D(),
+        ):
+            prop = caption.GetCaptionTextProperty()
+            prop.SetColor(foreground, foreground, foreground)
+            prop.ShadowOff()
+
     def add_axes_indicator(self) -> None:
         from vtkmodules.vtkInteractionWidgets import vtkOrientationMarkerWidget
         from vtkmodules.vtkRenderingAnnotation import vtkAxesActor
@@ -381,6 +403,7 @@ class VtkVolumeRenderer:
 
         self.orientation_widget = vtkOrientationMarkerWidget()
         self.orientation_widget.SetOrientationMarker(axes)
+        self._update_axes_label_color()
         self.orientation_widget.SetInteractor(self.interactor)
         self.orientation_widget.SetViewport(0.8, 0.0, 1.0, 0.2)
         self.orientation_widget.SetEnabled(1)
@@ -447,7 +470,6 @@ class VtkVolumeRenderer:
             self.volumes[-1]["affine"]
         )
 
-        self.renderer.SetBackground(0.1, 0.1, 0.1)
         self.volume_shape = tuple(int(v) for v in np_array.shape)
         self.renderer.ResetCameraClippingRange()
         self.store_initial_camera()
@@ -1796,7 +1818,6 @@ class StandardMultiVolumeRenderer(VtkVolumeRenderer):
             self.volumes[-1]["affine"]
         )
 
-        self.renderer.SetBackground(0.1, 0.1, 0.1)
         self.volume_shape = tuple(int(v) for v in np_array.shape)
         self.renderer.ResetCameraClippingRange()
         self.store_initial_camera()
