@@ -6,12 +6,15 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import numpy as np
+
 from ..domain import DataRange, TransferFunction
 from ..domain.workspace_data import (
     DatasetAdded,
     DatasetDeleted,
     DatasetInput,
     DatasetRecord,
+    OpacitySourceChanged,
     SelectionChanged,
     SelectionState,
     TransferChanged,
@@ -33,6 +36,7 @@ class WorkspaceDataStore:
     def __init__(self) -> None:
         self.datasets: dict[str, DatasetRecord] = {}
         self.volumes: dict[str, VolumeRecord] = {}
+        self._opacity_sources: dict[str, str] = {}
         self.selection = SelectionState(active_dataset_by_plugin={})
         self._subscribers: list[EventHandler] = []
 
@@ -40,6 +44,12 @@ class WorkspaceDataStore:
         self._subscribers.append(handler)
 
     def _emit(self, event: WorkspaceEvent) -> None:
+        if event.name == "volume_upserted":
+            self._opacity_sources = {
+                target_id: source_id
+                for target_id, source_id in self._opacity_sources.items()
+                if self._opacity_grids_match(target_id, source_id)
+            }
         for handler in list(self._subscribers):
             handler(event)
 
@@ -162,6 +172,61 @@ class WorkspaceDataStore:
         if current is None:
             return TransferFunction.base_preset(), DataRange(0.0, 1.0)
         return current.transfer_function, current.data_range
+
+    def opacity_source_options(self, target_id: str) -> list[dict[str, str]]:
+        return [
+            option for option in self.volume_options()
+            if self._opacity_grids_match(target_id, option["id"])
+        ]
+
+    def opacity_source_id(self, target_id: str) -> str:
+        source_id = self._opacity_sources.get(target_id, "")
+        return source_id if self._opacity_grids_match(target_id, source_id) else ""
+
+    def set_opacity_source(self, target_id: str, source_id: str) -> bool:
+        if source_id and not self._opacity_grids_match(target_id, source_id):
+            return False
+        if self._opacity_sources.get(target_id, "") == source_id:
+            return False
+        if source_id:
+            self._opacity_sources[target_id] = source_id
+        else:
+            self._opacity_sources.pop(target_id, None)
+        self._emit(OpacitySourceChanged(target_id))
+        return True
+
+    def _opacity_grids_match(self, target_id: str, source_id: str) -> bool:
+        target = self.volumes.get(target_id)
+        source = self.volumes.get(source_id)
+        if target_id == source_id or target is None or source is None:
+            return False
+        if len(target.shape) != 3 or target.shape != source.shape:
+            return False
+        target_affine = target.metadata.get("affine")
+        source_affine = source.metadata.get("affine")
+        if target_affine is not None and source_affine is not None:
+            if not np.allclose(target_affine, source_affine, rtol=0, atol=1e-4):
+                return False
+        return all(
+            np.allclose(
+                target.metadata.get(key, target_default),
+                source.metadata.get(key, source_default),
+                rtol=0,
+                atol=1e-4,
+            )
+            for key, target_default, source_default in (
+                ("vtk_origin", (0, 0, 0), (0, 0, 0)),
+                ("vtk_spacing", target.spacing, source.spacing),
+                ("vtk_direction", np.eye(3), np.eye(3)),
+            )
+        )
+
+    def _remove_opacity_source_links(self, volume_id: str) -> None:
+        self._opacity_sources = {
+            target_id: source_id
+            for target_id, source_id in self._opacity_sources.items()
+            if volume_id not in (target_id, source_id)
+        }
 
     def update_current_transfer_state(
         self, transfer_function: TransferFunction, data_range: DataRange
@@ -475,6 +540,7 @@ class WorkspaceDataStore:
             return self.delete_dataset(volume.dataset_id)
 
         del self.volumes[volume_id]
+        self._remove_opacity_source_links(volume_id)
         dataset = self.datasets.get(volume.dataset_id)
         if dataset is not None:
             self.datasets[volume.dataset_id] = replace(
@@ -496,6 +562,7 @@ class WorkspaceDataStore:
         volume_ids = [dataset.base_volume_id, *dataset.result_ids]
         for volume_id in volume_ids:
             self.volumes.pop(volume_id, None)
+            self._remove_opacity_source_links(volume_id)
         del self.datasets[dataset_id]
 
         active = {

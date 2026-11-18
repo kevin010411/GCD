@@ -8,22 +8,22 @@ param(
     [ValidateNotNullOrEmpty()]
     [string[]]$ModelConfig = @(
         # 'config/model/nn_unetr_legacy_ui.py'
-        'config/model/unet_irc_legacy_ui.py'
-        'config/model/wisnet_legacy_ui.py'
-        # 'config/model/swin_unetr_legacy_ui.py'
+        # 'config/model/unet_irc_legacy_ui.py'
+        # 'config/model/wisnet_legacy_ui.py'
+        'config/model/swin_unetr_legacy_ui.py'
         # 'config/model/unetcnx_legacy_ui.py'
     ),
     # 每個案例填入唯一 Id 與影像 Image；取消註解或新增一列即可加入資料。
     [object[]]$Cases = @(
-        @{ Id = 'patient0061'; Image = 'data/chgh/patient0061.nii.gz' }
-        @{ Id = 'patient0062'; Image = 'data/chgh/patient0062.nii.gz' }
-        @{ Id = 'patient0063'; Image = 'data/chgh/patient0063.nii.gz' }
-        @{ Id = 'patient0064'; Image = 'data/chgh/patient0064.nii.gz' }
-        @{ Id = 'patient0065'; Image = 'data/chgh/patient0065.nii.gz' }
-        @{ Id = 'patient0066'; Image = 'data/chgh/patient0066.nii.gz' }
-        @{ Id = 'patient0067'; Image = 'data/chgh/patient0067.nii.gz' }
-        @{ Id = 'patient0068'; Image = 'data/chgh/patient0068.nii.gz' }
-        @{ Id = 'patient0069'; Image = 'data/chgh/patient0069.nii.gz' }
+        # @{ Id = 'patient0061'; Image = 'data/chgh/patient0061.nii.gz' }
+        # @{ Id = 'patient0062'; Image = 'data/chgh/patient0062.nii.gz' }
+        # @{ Id = 'patient0063'; Image = 'data/chgh/patient0063.nii.gz' }
+        # @{ Id = 'patient0064'; Image = 'data/chgh/patient0064.nii.gz' }
+        # @{ Id = 'patient0065'; Image = 'data/chgh/patient0065.nii.gz' }
+        # @{ Id = 'patient0066'; Image = 'data/chgh/patient0066.nii.gz' }
+        # @{ Id = 'patient0067'; Image = 'data/chgh/patient0067.nii.gz' }
+        # @{ Id = 'patient0068'; Image = 'data/chgh/patient0068.nii.gz' }
+        # @{ Id = 'patient0069'; Image = 'data/chgh/patient0069.nii.gz' }
         @{ Id = 'patient0070'; Image = 'data/chgh/patient0070.nii.gz' }
         #@{ Id = 'patient0042'; Image = 'data/mwhs/patient0042.nii.gz' }
     ),
@@ -32,12 +32,11 @@ param(
     [string]$OutputRoot = '',
     # 所有 cfg 共用此層名稱清單，必須與每個所選模型一致。
     [string[]]$LayerNames = @(
-        'encoder4',
-        # 'encoder1', 'encoder2', 'encoder3',
-        # 'encoder4','decoder4',
-        # 'decoder3', 'decoder2', 'decoder1'
-        'decoder5', 'decoder4',
-        'out_block'
+        'encoder1', 'encoder2', 'encoder3',
+        'encoder4','decoder4',
+        'decoder3', 'decoder2', 'decoder1'
+        'decoder5',
+        'out'
     ),
     # XResCAM 在 GCD 中使用 hirescam 作為方法名稱。
     [string[]]$Methods = @('gradcam', 'hirescam','scorecam'),

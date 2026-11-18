@@ -67,6 +67,24 @@ class VtkImageDataConstructionTests(unittest.TestCase):
         self.assertEqual(image_data.GetDimensions(), (4, 3, 2))
         np.testing.assert_array_equal(backing, source)
 
+    def test_opacity_source_is_normalized_without_changing_color_scalars(self) -> None:
+        from vtkmodules.util.numpy_support import vtk_to_numpy
+
+        target = np.array([[[40, 30, 20, 10]]], dtype=np.int16)
+        source = np.array([[[-2.0, 2.0, 6.0, np.nan]]], dtype=np.float32)
+        for opacity_source, expected in (
+            (source, [0.0, 0.5, 1.0, 0.0]),
+            (np.ones_like(source), [0.0, 0.0, 0.0, 0.0]),
+        ):
+            with self.subTest(expected=expected):
+                _, image, _, _ = _build_vtk_image_data(
+                    target, (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), {},
+                    opacity_source=opacity_source,
+                )
+                values = vtk_to_numpy(image.GetPointData().GetScalars())
+                np.testing.assert_array_equal(values[:, 0], target.ravel())
+                np.testing.assert_array_equal(values[:, 1], expected)
+
 
 if __name__ == "__main__":
     unittest.main()

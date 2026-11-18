@@ -208,6 +208,12 @@ class TransferChanged(WorkspaceEvent):
 
 
 @dataclass(frozen=True)
+class OpacitySourceChanged(WorkspaceEvent):
+    def __init__(self, volume_id: str) -> None:
+        super().__init__("opacity_source_changed", {"volume_id": volume_id})
+
+
+@dataclass(frozen=True)
 class SelectionChanged(WorkspaceEvent):
     def __init__(self, selected_volume_id: str) -> None:
         super().__init__("selection_changed", {"selected_volume_id": selected_volume_id})

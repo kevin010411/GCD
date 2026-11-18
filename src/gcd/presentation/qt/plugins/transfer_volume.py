@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, QSize, QSignalBlocker, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PyQt6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QPushButton
+from PyQt6.QtWidgets import QComboBox, QLabel, QListWidget, QListWidgetItem, QPushButton
 
 from ..widgets.transfer_function_editor import TransferFunctionEditor
 from .base import PluginPanel
@@ -165,6 +165,8 @@ class VolumeListWidget(QListWidget):
 
 
 class TransferVolumePluginPanel(PluginPanel):
+    opacity_source_changed = pyqtSignal(str, str)
+
     def __init__(self, parent=None) -> None:
         super().__init__(
             "Data",
@@ -194,6 +196,19 @@ class TransferVolumePluginPanel(PluginPanel):
         self.overlay_status.setWordWrap(True)
         self.content_layout.addWidget(self.overlay_status)
 
+        self.opacity_source_combo = QComboBox(self)
+        self.opacity_source_combo.addItem("Transfer function", "")
+        self.opacity_source_combo.setEnabled(False)
+        self.opacity_source_combo.setToolTip(
+            "Choose a volume on the same voxel grid to drive 3D opacity (min–max, 0–1). "
+            "The transfer function still controls color."
+        )
+        opacity_label = QLabel("&Opacity source")
+        opacity_label.setBuddy(self.opacity_source_combo)
+        self.content_layout.addWidget(opacity_label)
+        self.content_layout.addWidget(self.opacity_source_combo)
+        self.opacity_source_combo.currentIndexChanged.connect(self._emit_opacity_source)
+
         self.transfer_editor = TransferFunctionEditor(self)
         self.transfer_editor.setMinimumHeight(320)
         self.transfer_editor.setMaximumHeight(320)
@@ -210,8 +225,31 @@ class TransferVolumePluginPanel(PluginPanel):
         if volume_id:
             self.volume_list.save_requested.emit(volume_id)
 
+    def set_opacity_sources(self, options: list[dict[str, str]], source_id: str) -> None:
+        combo = self.opacity_source_combo
+        with QSignalBlocker(combo):
+            combo.clear()
+            combo.addItem("Transfer function", "")
+            for option in options:
+                combo.addItem(option["name"], option["id"])
+            combo.setCurrentIndex(max(0, combo.findData(source_id)))
+            self._update_opacity_source_enabled()
+
+    def _emit_opacity_source(self, index: int) -> None:
+        target_id = self.volume_list.selected_volume_id()
+        if target_id and index >= 0:
+            self.opacity_source_changed.emit(
+                target_id, str(self.opacity_source_combo.itemData(index))
+            )
+
+    def _update_opacity_source_enabled(self) -> None:
+        self.opacity_source_combo.setEnabled(
+            self.volume_list.isEnabled() and self.opacity_source_combo.count() > 1
+        )
+
     def set_data_controls_enabled(self, enabled: bool) -> None:
         self.volume_list.setEnabled(enabled)
         self.delete_button.setEnabled(enabled)
         self.save_button.setEnabled(enabled)
         self.transfer_editor.setEnabled(enabled)
+        self._update_opacity_source_enabled()

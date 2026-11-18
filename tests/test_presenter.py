@@ -632,6 +632,57 @@ class _FakeErrorStore:
 
 
 class PresenterMethodTests(unittest.TestCase):
+    def test_opacity_source_picker_updates_selected_volume_and_handles_deletion(self) -> None:
+        from PyQt6.QtWidgets import QApplication
+
+        from src.gcd.presentation.qt.plugins.transfer_volume import TransferVolumePluginPanel
+
+        app = QApplication.instance() or QApplication([])
+        self.addCleanup(app.processEvents)
+        view, workflow = _FakeView(), _FakeWorkflow()
+        panel = TransferVolumePluginPanel()
+        self.addCleanup(panel.close)
+        view.data_plugin_panel = panel
+        view.volume_list = panel.volume_list
+        presenter = MainWindowPresenter(
+            view, workflow, object(), object(), _FakeTaskRunner(), _FakeErrorStore()
+        )
+        store = presenter.data_store
+        target = workflow.load_input("target.nii.gz", 1)
+        target["volume_data"] = np.arange(8, dtype=np.float32).reshape(2, 2, 2)
+        source = {
+            **target,
+            "file_name": "source.nii.gz",
+            "volume_data": -target["volume_data"],
+        }
+        store.add_loaded_dataset("target", target)
+        store.add_loaded_dataset("source", source)
+        store.add_loaded_dataset("shifted", {
+            **source,
+            "display_metadata": {**source["display_metadata"], "vtk_origin": (9, 2, 3)},
+        })
+        store.set_volume_visibility("source:base", False)
+        combo = panel.opacity_source_combo
+
+        self.assertEqual(combo.count(), 2)
+        self.assertEqual(combo.currentData(), "")
+        combo.setCurrentIndex(combo.findData("source:base"))
+        settings = view.workspace.show_volumes_calls[-1][1]["render_settings"]
+        self.assertIs(settings[0]["opacity_source"], source["volume_data"])
+        self.assertFalse(settings[1]["visible"])
+        self.assertEqual(combo.currentData(), "source:base")
+
+        store.set_selected_transfer_volume("source:base")
+        self.assertEqual(combo.currentData(), "")
+        store.set_selected_transfer_volume("target:base")
+        self.assertEqual(combo.currentData(), "source:base")
+
+        store.delete_volume("source:base")
+        self.assertEqual(combo.currentData(), "")
+        self.assertFalse(combo.isEnabled())
+        settings = view.workspace.show_volumes_calls[-1][1]["render_settings"]
+        self.assertNotIn("opacity_source", settings[0])
+
     def test_uncomputed_layer_selection_uses_discovered_feature_counts(self) -> None:
         view, workflow = _FakeView(), _FakeWorkflow()
         workflow.model_layer_metadata.update(

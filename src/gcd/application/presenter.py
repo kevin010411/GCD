@@ -57,7 +57,7 @@ class MainWindowPresenter:
         self._perturb_preview_enabled = False
         self._perturb_pause_controller: PerturbationPauseController | None = None
         self._pre_perturb_preview_rotation_running = False
-        self._last_scene_signature: tuple[tuple[str, tuple[int, ...]], ...] = ()
+        self._last_scene_signature: tuple = ()
         self._organ_masks_by_dataset: dict[str, list[object]] = {}
         self._organ_request_id = ""
         self._organ_preview_request_id = ""
@@ -158,6 +158,10 @@ class MainWindowPresenter:
         self.view.volume_list.selection_changed.connect(
             self.on_transfer_volume_selected
         )
+        if hasattr(self.view, "data_plugin_panel"):
+            self.view.data_plugin_panel.opacity_source_changed.connect(
+                self.data_store.set_opacity_source
+            )
         self.view.volume_list.visibility_changed.connect(
             self.on_volume_visibility_changed
         )
@@ -349,17 +353,7 @@ class MainWindowPresenter:
             self._sync_volume_list()
             self._sync_transfer_editor()
             self._render_current_items(camera_policy="reset_if_first_or_empty")
-        elif event.name == "volume_upserted":
-            self._sync_selected_dataset_ids()
-            self._sync_dataset_controls()
-            self._sync_gradcam_controls()
-            self._sync_volume_list()
-            self._sync_transfer_editor()
-            if self._scene_signature() != self._last_scene_signature:
-                self._render_current_items(camera_policy="preserve")
-            else:
-                self._sync_workspace_payload()
-        elif event.name in {"dataset_deleted", "volume_deleted"}:
+        elif event.name == "volume_upserted" or event.name in {"dataset_deleted", "volume_deleted"}:
             self._sync_selected_dataset_ids()
             self._sync_dataset_controls()
             self._sync_gradcam_controls()
@@ -386,6 +380,9 @@ class MainWindowPresenter:
         elif event.name == "transfer_changed":
             self._sync_volume_list()
             self._apply_transfer_change(str(event.payload.get("volume_id", "")))
+        elif event.name == "opacity_source_changed":
+            self._sync_volume_list()
+            self._render_current_items(camera_policy="preserve")
         elif event.name == "selection_changed":
             self._sync_transfer_editor()
             self._sync_volume_list()
@@ -407,15 +404,19 @@ class MainWindowPresenter:
         self._last_scene_signature = self._scene_signature()
         self._sync_workspace_payload()
 
-    def _scene_signature(self) -> tuple[tuple[str, tuple[int, ...]], ...]:
-        return tuple(
-            (
-                volume_id,
-                tuple(int(v) for v in self.data_store.volumes[volume_id].shape),
-            )
-            for volume_id in self.data_store.volume_order
-            if volume_id in self.data_store.volumes
-        )
+    def _scene_signature(self) -> tuple:
+        signature = []
+        for volume_id in self.data_store.volume_order:
+            volume = self.data_store.volumes.get(volume_id)
+            if volume is None:
+                continue
+            source_id = self.data_store.opacity_source_id(volume_id)
+            link = ()
+            if source_id:
+                source = self.data_store.volumes[source_id]
+                link = (source_id, id(volume.data), id(source.data))
+            signature.append((volume_id, volume.shape, link))
+        return tuple(signature)
 
     def _run_dataset_method(
         self,
@@ -593,6 +594,9 @@ class MainWindowPresenter:
                     "visible": self._volume_visible(volume_id),
                 }
             )
+            source_id = self.data_store.opacity_source_id(volume_id)
+            if source_id:
+                settings[-1]["opacity_source"] = self.data_store.volumes[source_id].data
         return settings
 
     def _apply_transfer_change(self, volume_id: str, *, sync_payload: bool = False) -> None:
@@ -629,10 +633,16 @@ class MainWindowPresenter:
         self.view.transfer_editor.blockSignals(False)
 
     def _sync_volume_list(self) -> None:
+        selected_id = self.data_store.selected_transfer_volume_id
         self.view.volume_list.set_volumes(
             self.data_store.volume_list_items(),
-            self.data_store.selected_transfer_volume_id,
+            selected_id,
         )
+        if hasattr(self.view, "data_plugin_panel"):
+            self.view.data_plugin_panel.set_opacity_sources(
+                self.data_store.opacity_source_options(selected_id),
+                self.data_store.opacity_source_id(selected_id),
+            )
 
     def _volume_visible(self, volume_id: str) -> bool:
         return self.data_store.volume_visible(volume_id)
