@@ -34,6 +34,8 @@ class DataRange:
         method: str = "percentile",
         low_q: float = 1.0,
         high_q: float = 99.0,
+        *,
+        expand_unit_interval: bool = False,
     ) -> "DataRange":
         flat = []
         for array in arrays:
@@ -49,7 +51,10 @@ class DataRange:
             return cls(0.0, 1.0)
 
         if method == "minmax":
-            return cls(float(np.nanmin(finite)), float(np.nanmax(finite)))
+            minimum, maximum = float(finite.min()), float(finite.max())
+            if expand_unit_interval and 0.0 <= minimum <= maximum <= 1.0:
+                return cls(0.0, 1.0)
+            return cls(minimum, maximum)
         return cls(
             float(np.nanpercentile(finite, low_q)),
             float(np.nanpercentile(finite, high_q)),

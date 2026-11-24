@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from src.gcd.application.presenter import MainWindowPresenter
-from src.gcd.domain import DataRange, DatasetInput, TransferFunction, VolumeRecord, XaiComputeResult
+from src.gcd.domain import ControlPoint, DataRange, DatasetInput, TransferFunction, VolumeRecord, XaiComputeResult
 
 
 class _Signal:
@@ -329,8 +329,8 @@ class _FakeView:
     def feature_range(self):
         return self._feature_range
 
-    def choose_input_file(self):
-        return "sample.nii.gz"
+    def choose_input_files(self):
+        return ["sample.nii.gz"]
 
     def set_method_options(self, options, selected):
         self.method_options_calls.append((options, selected))
@@ -633,6 +633,8 @@ class _FakeErrorStore:
 
 class PresenterMethodTests(unittest.TestCase):
     def test_opacity_source_picker_updates_selected_volume_and_handles_deletion(self) -> None:
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
         from PyQt6.QtWidgets import QApplication
 
         from src.gcd.presentation.qt.plugins.transfer_volume import TransferVolumePluginPanel
@@ -644,19 +646,23 @@ class PresenterMethodTests(unittest.TestCase):
         self.addCleanup(panel.close)
         view.data_plugin_panel = panel
         view.volume_list = panel.volume_list
+        view.transfer_editor = panel.transfer_editor
         presenter = MainWindowPresenter(
             view, workflow, object(), object(), _FakeTaskRunner(), _FakeErrorStore()
         )
         store = presenter.data_store
         target = workflow.load_input("target.nii.gz", 1)
         target["volume_data"] = np.arange(8, dtype=np.float32).reshape(2, 2, 2)
+        target["volume_data_range"] = DataRange(0.0, 7.0)
         source = {
             **target,
             "file_name": "source.nii.gz",
             "volume_data": -target["volume_data"],
+            "volume_data_range": DataRange(-7.0, 0.0),
         }
         store.add_loaded_dataset("target", target)
         store.add_loaded_dataset("source", source)
+        store.add_loaded_dataset("alternate", {**source, "volume_data_range": DataRange(0.0, 1.0)})
         store.add_loaded_dataset("shifted", {
             **source,
             "display_metadata": {**source["display_metadata"], "vtk_origin": (9, 2, 3)},
@@ -664,24 +670,111 @@ class PresenterMethodTests(unittest.TestCase):
         store.set_volume_visibility("source:base", False)
         combo = panel.opacity_source_combo
 
-        self.assertEqual(combo.count(), 2)
+        self.assertEqual(combo.count(), 3)
         self.assertEqual(combo.currentData(), "")
+        self.assertTrue(panel.opacity_editor.isHidden())
         combo.setCurrentIndex(combo.findData("source:base"))
         settings = view.workspace.show_volumes_calls[-1][1]["render_settings"]
-        self.assertIs(settings[0]["opacity_source"], source["volume_data"])
+        np.testing.assert_allclose(
+            settings[0]["voxel_opacity"], (7 - target["volume_data"]) / 7
+        )
         self.assertFalse(settings[1]["visible"])
         self.assertEqual(combo.currentData(), "source:base")
+        self.assertFalse(panel.opacity_editor.isHidden())
+        self.assertEqual(panel.opacity_editor.get_transfer_function()[1], DataRange(-7.0, 0.0))
+        combo.setCurrentIndex(combo.findData("alternate:base"))
+        self.assertEqual(panel.opacity_editor.get_transfer_function()[1], DataRange(0.0, 1.0))
+        combo.setCurrentIndex(combo.findData("source:base"))
 
+        canvas = panel.opacity_editor.canvas
+        canvas.resize(300, 100)
+        first = store.volumes["source:base"].transfer_function.control_points[4]
+        start = canvas._point_position(first).toPoint()
+        end = start + QPoint(0, 12)
+        transfer_count = len(view.workspace.transfer_calls)
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(canvas, pos=end)
+        self.assertEqual(len(view.workspace.transfer_calls), transfer_count)
+        self.assertLess(canvas.transfer_function.control_points[4].opacity, first.opacity)
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=end)
+        self.assertEqual(len(view.workspace.transfer_calls), transfer_count + 1)
+
+        mode_combo = panel.opacity_mode_combo
+        mode_combo.setCurrentIndex(mode_combo.findData("multiply"))
+        settings = view.workspace.show_volumes_calls[-1][1]["render_settings"]
+        original_alpha = settings[0]["voxel_opacity"].copy()
+        reference_before = store.volumes["source:base"].transfer_function
+        target_before = view.transfer_editor.get_transfer_function()
+        point = reference_before.control_points[4]
+        start = canvas._point_position(point).toPoint()
+        end = start + QPoint(18, 25)
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(canvas, pos=end)
+        self.assertEqual(store.volumes["source:base"].transfer_function, reference_before)
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=end)
+
+        reference_after = store.volumes["source:base"].transfer_function
+        self.assertLess(reference_after.control_points[4].opacity, point.opacity)
+        self.assertEqual(
+            [(p.position, p.color) for p in reference_after.control_points],
+            [(p.position, p.color) for p in reference_before.control_points],
+        )
+        self.assertEqual(view.transfer_editor.get_transfer_function(), target_before)
+        settings = view.workspace.show_volumes_calls[-1][1]["render_settings"]
+        self.assertFalse(np.array_equal(settings[0]["voxel_opacity"], original_alpha))
         store.set_selected_transfer_volume("source:base")
         self.assertEqual(combo.currentData(), "")
+        self.assertTrue(panel.opacity_editor.isHidden())
+        self.assertEqual(view.transfer_editor.get_transfer_function()[0], reference_after)
         store.set_selected_transfer_volume("target:base")
         self.assertEqual(combo.currentData(), "source:base")
+        self.assertEqual(mode_combo.currentData(), "multiply")
 
         store.delete_volume("source:base")
         self.assertEqual(combo.currentData(), "")
+        self.assertTrue(panel.opacity_editor.isHidden())
+        store.delete_volume("alternate:base")
         self.assertFalse(combo.isEnabled())
         settings = view.workspace.show_volumes_calls[-1][1]["render_settings"]
-        self.assertNotIn("opacity_source", settings[0])
+        self.assertNotIn("voxel_opacity", settings[0])
+
+    def test_opacity_update_coalesces_edits_and_discards_stale_result(self) -> None:
+        view, workflow, runner = _FakeView(), _FakeWorkflow(), _DeferredTaskRunner()
+        updates = []
+        view.workspace.set_volume_opacities = updates.append
+        presenter = MainWindowPresenter(
+            view, workflow, object(), object(), runner, _FakeErrorStore()
+        )
+        store = presenter.data_store
+        target = workflow.load_input("target.nii.gz", 1)
+        target["volume_data"] = np.arange(8, dtype=np.float32).reshape(2, 2, 2)
+        target["volume_data_range"] = DataRange(0.0, 7.0)
+        source = {**target, "volume_data": 7 - target["volume_data"]}
+        store.add_loaded_dataset("target", target)
+        store.add_loaded_dataset("source", source)
+        scene_count = len(view.workspace.show_volumes_calls)
+        store.set_selected_transfer_volume("target:base")
+        store.set_opacity_source("target:base", "source:base")
+        store.set_opacity_source("target:base", "source:base", "multiply")
+        render_count = view.workspace.render_calls
+        view.transfer_editor.is_dragging_point = True
+        opaque = TransferFunction((ControlPoint(0, "#FFFFFF", 1),))
+        presenter.on_transfer_function_changed(opaque, DataRange(0.0, 7.0))
+        self.assertEqual(view.workspace.render_calls, render_count)
+        self.assertEqual(len(runner.pending), 1)
+        view.transfer_editor.is_dragging_point = False
+        presenter.on_transfer_function_change_finished(opaque, DataRange(0.0, 7.0))
+        runner.succeed_next()
+        self.assertEqual(updates, [])
+        self.assertEqual(len(runner.pending), 1)
+        runner.succeed_next()
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(list(updates[0]), [0])
+        source_record = store.volumes["source:base"]
+        _, curve = source_record.transfer_function.renderer_points(source_record.data_range)
+        x, y = zip(*curve)
+        np.testing.assert_allclose(updates[0][0], np.interp(source_record.data, x, y))
+        self.assertEqual(len(view.workspace.show_volumes_calls), scene_count)
 
     def test_uncomputed_layer_selection_uses_discovered_feature_counts(self) -> None:
         view, workflow = _FakeView(), _FakeWorkflow()
@@ -802,6 +895,30 @@ class PresenterMethodTests(unittest.TestCase):
             (["encoder 1", "decoder 1"], "decoder 1"),
         )
         self.assertEqual(view.feature_size_calls[-1], (0,))
+
+    def test_open_files_adds_valid_volumes_when_one_file_fails(self) -> None:
+        view, workflow, runner = _FakeView(), _FakeWorkflow(), _DeferredTaskRunner()
+        view.choose_input_files = lambda: ["first.nii.gz", "invalid.nii.gz", "last.nii"]
+        load_input = workflow.load_input
+
+        def load(path, target_class, method):
+            if path == "invalid.nii.gz":
+                raise ValueError("Invalid NIfTI file")
+            return load_input(path, target_class, method)
+
+        workflow.load_input = load
+        errors = _FakeErrorStore()
+        presenter = MainWindowPresenter(view, workflow, object(), object(), runner, errors)
+        presenter.on_open_file_requested()
+        self.assertFalse(view.open_file_button.enabled)
+        runner.succeed_next()
+
+        self.assertTrue(view.open_file_button.enabled)
+        self.assertEqual(
+            [presenter.datasets[key].file_name for key in presenter.dataset_order],
+            ["first.nii.gz", "last.nii"],
+        )
+        self.assertEqual(len(errors.calls), 1)
 
     def test_open_file_passes_selected_method_to_workflow(self) -> None:
         view = _FakeView()

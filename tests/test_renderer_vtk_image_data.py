@@ -2,6 +2,7 @@ import unittest
 
 import numpy as np
 
+from src.gcd.domain.volume_opacity import OpacityMode, combine_opacity
 from src.gcd.infrastructure.renderer import _build_vtk_image_data
 
 
@@ -79,11 +80,26 @@ class VtkImageDataConstructionTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 _, image, _, _ = _build_vtk_image_data(
                     target, (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), {},
-                    opacity_source=opacity_source,
+                    voxel_opacity=combine_opacity(
+                        target, [], opacity_source, [], OpacityMode.SOURCE_VALUES
+                    ),
                 )
                 values = vtk_to_numpy(image.GetPointData().GetScalars())
                 np.testing.assert_array_equal(values[:, 0], target.ravel())
                 np.testing.assert_array_equal(values[:, 1], expected)
+
+    def test_combined_opacity_uses_both_curves_and_normalizes_only_the_sum(self) -> None:
+        target = np.array([[[0, 10, 20, 30]]])
+        source = np.array([[[200, 150, 100, np.nan]]])
+        target_points = [(0, 0.2), (10, 0.5), (20, 0.8)]
+        source_points = [(100, 0.4), (200, 0.8)]
+        for mode, expected in (
+            (OpacityMode.MULTIPLY, [0.16, 0.30, 0.32, 0]),
+            (OpacityMode.NORMALIZED_SUM, [0, 0.5, 1, 0]),
+        ):
+            with self.subTest(mode=mode):
+                result = combine_opacity(target, target_points, source, source_points, mode)
+                np.testing.assert_allclose(result.ravel(), expected, atol=1e-6)
 
 
 if __name__ == "__main__":

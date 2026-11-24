@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from src.gcd.domain.volume_opacity import volume_array
 from src.gcd.presentation.qt.annotation_geometry import has_meaningful_3d_box_drag
 from src.utils.utils import timer
 
@@ -52,46 +53,13 @@ def _apply_vtk_direction(volume, origin, metadata: dict[str, object]) -> np.ndar
 _SOURCE_OPACITY_POINTS = [(0.0, 0.0), (1.0, 1.0)]
 
 
-def _volume_array(data) -> np.ndarray:
-    if hasattr(data, "detach"):
-        return data.detach().cpu().numpy()
-    return np.asarray(data)
-
-
-def _build_opacity_scalars(data: np.ndarray, opacity_source) -> np.ndarray:
-    source = _volume_array(opacity_source)
-    if source.shape != data.shape:
-        raise ValueError("The opacity source must match the target volume shape.")
-    scalars = np.empty((*data.shape, 2), dtype=np.float32)
-    scalars[..., 0] = data
-    alpha = scalars[..., 1]
-    alpha.fill(0)
-    finite = np.isfinite(source)
-    if np.any(finite):
-        values = source if np.all(finite) else source[finite]
-        minimum, maximum = float(values.min()), float(values.max())
-        if maximum > minimum:
-            span = maximum - minimum
-            limits = np.finfo(np.float32)
-            if limits.tiny <= span <= limits.max:
-                np.subtract(source, minimum, out=alpha, where=finite, dtype=np.float64)
-                np.divide(alpha, span, out=alpha, dtype=np.float64)
-            else:
-                scale = max(abs(minimum), abs(maximum))
-                alpha[finite] = (values.astype(np.float64).ravel() / scale - minimum / scale) / (
-                    maximum / scale - minimum / scale
-                )
-            np.clip(alpha, 0.0, 1.0, out=alpha)
-    return scalars.reshape(-1, 2)
-
-
 def _build_vtk_image_data(
-    data, spacing, origin, metadata: dict[str, object], *, opacity_source=None
+    data, spacing, origin, metadata: dict[str, object], *, voxel_opacity=None
 ):
     from vtkmodules.vtkCommonDataModel import vtkImageData
     from vtkmodules.util import numpy_support
 
-    source_array = _volume_array(data)
+    source_array = volume_array(data)
 
     # GPU volume rendering supports these scalar types across the image and
     # label volumes used by GCD.  In particular, do not expand uint8/uint16
@@ -110,11 +78,13 @@ def _build_vtk_image_data(
         else np.float32
     )
     np_array = np.ascontiguousarray(source_array, dtype=target_dtype)
-    vtk_source = (
-        np_array.reshape(-1)
-        if opacity_source is None
-        else _build_opacity_scalars(np_array, opacity_source)
-    )
+    vtk_source = np_array.reshape(-1)
+    if voxel_opacity is not None:
+        if voxel_opacity.shape != np_array.shape:
+            raise ValueError("Voxel opacity must match the target volume shape.")
+        vtk_source = np.empty((np_array.size, 2), dtype=np.float32)
+        vtk_source[:, 0] = np_array.reshape(-1)
+        vtk_source[:, 1] = voxel_opacity.ravel()
 
     vtk_array = numpy_support.numpy_to_vtk(
         vtk_source,
@@ -319,6 +289,7 @@ class VtkVolumeRenderer:
         import vtkmodules.vtkRenderingVolumeOpenGL2  # noqa: F401
 
         self.vtk_widget = vtk_widget
+        self._closed = False
         self.renderer = vtkRenderer()
         self.background_color = (0.0, 0.0, 0.0)
         self.renderer.SetBackground(*self.background_color)
@@ -457,14 +428,14 @@ class VtkVolumeRenderer:
         metadata: dict[str, object] | None = None,
         render: bool = True,
         *,
-        opacity_source=None,
+        voxel_opacity=None,
     ) -> int:
         from vtkmodules.vtkRenderingCore import vtkVolume, vtkVolumeProperty
         from vtkmodules.vtkRenderingVolume import vtkGPUVolumeRayCastMapper
 
         metadata = metadata or {}
         np_array, image_data, vtk_spacing, vtk_origin = _build_vtk_image_data(
-            data, spacing, origin, metadata, opacity_source=opacity_source
+            data, spacing, origin, metadata, voxel_opacity=voxel_opacity
         )
 
         prop = vtkVolumeProperty()
@@ -484,10 +455,10 @@ class VtkVolumeRenderer:
 
         cset = color_settings if color_settings is not None else []
         oset = opacity_settings if opacity_settings is not None else []
-        if opacity_source is not None:
+        if voxel_opacity is not None:
             prop.IndependentComponentsOff()
         self._apply_transfer_functions_to_property(
-            prop, cset, _SOURCE_OPACITY_POINTS if opacity_source is not None else oset
+            prop, cset, _SOURCE_OPACITY_POINTS if voxel_opacity is not None else oset
         )
 
         port = len(self.volumes)
@@ -503,7 +474,7 @@ class VtkVolumeRenderer:
                 "prop": prop,
                 "color": list(cset),
                 "opacity": list(oset),
-                "opacity_source": opacity_source,
+                "voxel_opacity": voxel_opacity,
                 "affine": self._render_affine(
                     vtk_origin, vtk_spacing, vtk_direction
                 ),
@@ -537,7 +508,7 @@ class VtkVolumeRenderer:
         volume_item = self.volumes[int(index)]
         np_array, image_data, vtk_spacing, vtk_origin = _build_vtk_image_data(
             data, spacing, (0.0, 0.0, 0.0), metadata,
-            opacity_source=volume_item.get("opacity_source"),
+            voxel_opacity=volume_item.get("voxel_opacity"),
         )
         volume_item["image"] = image_data
         volume_item["numpy_backing"] = np_array
@@ -608,7 +579,7 @@ class VtkVolumeRenderer:
                         visible=bool(settings.get("visible", True)),
                         metadata=meta,
                         render=False,
-                        opacity_source=settings.get("opacity_source"),
+                        voxel_opacity=settings.get("voxel_opacity"),
                     )
             self.render()
 
@@ -631,11 +602,43 @@ class VtkVolumeRenderer:
         self._apply_transfer_functions_to_property(
             volume["prop"], volume["color"],
             _SOURCE_OPACITY_POINTS
-            if volume.get("opacity_source") is not None
+            if volume.get("voxel_opacity") is not None
             else volume["opacity"],
         )
         if render:
             self.render()
+
+    def set_volume_opacities(self, updates: dict[int, np.ndarray | None]) -> None:
+        changed_inputs = []
+        for index, alpha in updates.items():
+            volume = self.volumes[index]
+            previous = volume.get("voxel_opacity")
+            image = volume["image"]
+            if alpha is not None and previous is not None:
+                image._numpy_backing_array[:, 1] = alpha.ravel()
+                image.GetPointData().GetScalars().Modified()
+                image.Modified()
+            elif (alpha is None) != (previous is None):
+                _, image, _, _ = _build_vtk_image_data(
+                    volume["numpy_backing"], image.GetSpacing(), image.GetOrigin(),
+                    {}, voxel_opacity=alpha,
+                )
+                volume["image"] = image
+                changed_inputs.append(volume)
+            volume["voxel_opacity"] = alpha
+        if changed_inputs:
+            self._connect_opacity_inputs(changed_inputs)
+
+    def _connect_opacity_inputs(self, volumes) -> None:
+        for volume in volumes:
+            alpha = volume["voxel_opacity"]
+            volume["mapper"].SetInputData(volume["image"])
+            prop = volume["prop"]
+            prop.SetIndependentComponents(alpha is None)
+            self._apply_transfer_functions_to_property(
+                prop, volume["color"],
+                _SOURCE_OPACITY_POINTS if alpha is not None else volume["opacity"],
+            )
 
     def _apply_transfer_functions_to_property(
         self, prop, color_settings, opacity_settings
@@ -1294,7 +1297,8 @@ class VtkVolumeRenderer:
         self.initial_camera.DeepCopy(camera)
 
     def render(self) -> None:
-        self.render_window.Render()
+        if not self._closed:
+            self.render_window.Render()
 
     def set_annotation_event_handler(self, handler) -> None:
         self.annotation_event_handler = handler
@@ -1663,6 +1667,9 @@ class VtkVolumeRenderer:
                 self.observer_tag = None
 
     def shutdown(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         self.stop_rotation()
         try:
             if (
@@ -1746,6 +1753,10 @@ class VtkVolumeRenderer:
 
 
 class StandardMultiVolumeRenderer(VtkVolumeRenderer):
+    def _connect_opacity_inputs(self, volumes) -> None:
+        # A component-count change also changes the multi-input shader.
+        self._rebuild_visible_multi_volume()
+
     # vtkOpenGLGPUVolumeRayCastMapper currently exposes ten input ports.
     # Keep a fallback for test doubles and VTK builds that do not report it.
     DEFAULT_MAX_MULTI_VOLUME_INPUTS = 10
@@ -1804,7 +1815,7 @@ class StandardMultiVolumeRenderer(VtkVolumeRenderer):
                     visible=bool(settings.get("visible", True)),
                     metadata=meta,
                     render=False,
-                    opacity_source=settings.get("opacity_source"),
+                    voxel_opacity=settings.get("voxel_opacity"),
                 )
             self._rebuild_visible_multi_volume()
             self.render()
@@ -1820,13 +1831,13 @@ class StandardMultiVolumeRenderer(VtkVolumeRenderer):
         metadata: dict[str, object] | None = None,
         render: bool = True,
         *,
-        opacity_source=None,
+        voxel_opacity=None,
     ) -> int:
         from vtkmodules.vtkRenderingCore import vtkVolume, vtkVolumeProperty
 
         metadata = metadata or {}
         np_array, image_data, vtk_spacing, vtk_origin = _build_vtk_image_data(
-            data, spacing, origin, metadata, opacity_source=opacity_source
+            data, spacing, origin, metadata, voxel_opacity=voxel_opacity
         )
 
         prop = vtkVolumeProperty()
@@ -1857,7 +1868,7 @@ class StandardMultiVolumeRenderer(VtkVolumeRenderer):
                 "prop": prop,
                 "color": list(cset),
                 "opacity": list(oset),
-                "opacity_source": opacity_source,
+                "voxel_opacity": voxel_opacity,
                 "affine": self._render_affine(
                     vtk_origin, vtk_spacing, vtk_direction
                 ),
@@ -1894,7 +1905,7 @@ class StandardMultiVolumeRenderer(VtkVolumeRenderer):
         volume_item = self.volumes[int(index)]
         np_array, image_data, vtk_spacing, vtk_origin = _build_vtk_image_data(
             data, spacing, (0.0, 0.0, 0.0), metadata,
-            opacity_source=volume_item.get("opacity_source"),
+            voxel_opacity=volume_item.get("voxel_opacity"),
         )
         volume_item["image"] = image_data
         volume_item["numpy_backing"] = np_array
@@ -2013,7 +2024,7 @@ class StandardMultiVolumeRenderer(VtkVolumeRenderer):
             return
         self._add_single_volume_dummy_input(visible_items[0][1], len(visible_items))
 
-    def _use_opacity_sources(self, ports: list[int]) -> None:
+    def _use_voxel_opacity(self, ports: list[int]) -> None:
         # VTK 9.5's multi-volume shader otherwise samples both transfer functions
         # with the first scalar. Preserve that scalar for the color lookup and
         # carry the second channel in the unused y coordinate for these ports.
@@ -2045,7 +2056,7 @@ class StandardMultiVolumeRenderer(VtkVolumeRenderer):
         self._remove_multi_volume_from_renderer()
         self._reset_multi_volume_backend()
         visible_items = self._visible_multi_volume_items()
-        opacity_source_ports = []
+        voxel_opacity_ports = []
 
         for port, (_original_index, volume) in enumerate(visible_items):
             volume["mapper"] = self.multi_mapper
@@ -2055,8 +2066,8 @@ class StandardMultiVolumeRenderer(VtkVolumeRenderer):
             volume["prop"].Modified()
             self.multi_mapper.SetInputDataObject(port, volume["image"])
             self.multi_volume.SetVolume(volume["volume"], port)
-            if volume.get("opacity_source") is not None:
-                opacity_source_ports.append(port)
+            if volume.get("voxel_opacity") is not None:
+                voxel_opacity_ports.append(port)
 
         visible_ids = {id(volume) for _index, volume in visible_items}
         for volume in self.volumes:
@@ -2066,8 +2077,8 @@ class StandardMultiVolumeRenderer(VtkVolumeRenderer):
         if len(visible_items) == 1:
             self._add_single_volume_dummy_input(visible_items[0][1], len(visible_items))
 
-        if opacity_source_ports:
-            self._use_opacity_sources(opacity_source_ports)
+        if voxel_opacity_ports:
+            self._use_voxel_opacity(voxel_opacity_ports)
 
         if visible_items:
             self.renderer.AddVolume(self.multi_volume)

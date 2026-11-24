@@ -413,7 +413,9 @@ class WorkflowService:
             "volume_data": self.engine.volume_data,
             "spacing": display_spacing,
             "display_metadata": display_metadata,
-            "volume_data_range": DataRange.from_data([self.engine.volume_data], method="minmax"),
+            "volume_data_range": DataRange.from_data(
+                [self.engine.volume_data], method="minmax", expand_unit_interval=True
+            ),
             "volume_transfer_function": TransferFunction.base_preset(),
             "messages": messages,
         }
@@ -457,7 +459,7 @@ class WorkflowService:
             "spacing": loaded.display_spacing,
             "display_metadata": dict(loaded.display_metadata),
             "volume_data_range": DataRange.from_data(
-                [loaded.display_volume], method="minmax"
+                [loaded.display_volume], method="minmax", expand_unit_interval=True
             ),
             "volume_transfer_function": TransferFunction.base_preset(),
             "messages": list(loaded.messages),
@@ -568,7 +570,9 @@ class WorkflowService:
                 getattr(self.engine, "img1_spacing", dataset_input.img1_spacing),
             )
         )
-        cam_data_range = DataRange.from_data([display_cam], method="minmax")
+        cam_data_range = DataRange.from_data(
+            [display_cam], method="minmax", expand_unit_interval=True
+        )
         volume_data_range = DataRange.from_data([self.engine.volume_data], method="minmax")
         default_transfer = TransferFunction.heatmap_preset()
         family = "perturbation" if request.method.startswith("perturb") else "gradient"
@@ -671,7 +675,9 @@ class WorkflowService:
             n2=n2,
             method=method,
         )
-        cam_data_range = DataRange.from_data([self.engine.cam], method="minmax")
+        cam_data_range = DataRange.from_data(
+            [self.engine.cam], method="minmax", expand_unit_interval=True
+        )
         volume_data_range = DataRange.from_data(
             [self.engine.volume_data], method="minmax"
         )

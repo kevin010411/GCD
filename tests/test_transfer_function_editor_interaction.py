@@ -6,8 +6,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtWidgets import QApplication
 
+from src.gcd.domain import DataRange, TransferFunction
 from src.gcd.presentation.qt.widgets.transfer_function_editor import (
     TransferFunctionCanvas,
+    TransferFunctionEditor,
 )
 
 
@@ -53,6 +55,20 @@ class TransferFunctionEditorInteractionTests(unittest.TestCase):
         canvas.mouseReleaseEvent(_MouseEvent(160, 100))
 
         self.assertEqual(len(finished), 1)
+
+    def test_legend_formats_ticks_using_the_displayed_range(self) -> None:
+        editor = TransferFunctionEditor()
+        transfer = TransferFunction.heatmap_preset()
+        for data_range, value, expected in (
+            (DataRange(0, 1), 0.125, "0.13"),
+            (DataRange(0, 1), 1, "1.00"),
+            (DataRange(1000, 1100), 1012.5, "1012.5"),
+            (DataRange(-75, 75), 18.75, "19"),
+            (DataRange(-1, 1), -0.125, "-0.125"),
+        ):
+            with self.subTest(data_range=data_range, value=value):
+                editor.set_transfer_function(transfer, data_range)
+                self.assertEqual(editor.axis._formatter(value), expected)
 
 
 if __name__ == "__main__":

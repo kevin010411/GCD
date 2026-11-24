@@ -16,6 +16,7 @@ from ..domain import (
     TransferFunction,
 )
 from ..domain.workspace_data import WorkspaceEvent, XaiComputeRequest
+from ..domain.volume_opacity import OpacityMode, combine_opacity
 from .perturbation_preview import (
     PerturbationPauseController,
     PerturbationPreviewAdapter,
@@ -58,6 +59,8 @@ class MainWindowPresenter:
         self._perturb_pause_controller: PerturbationPauseController | None = None
         self._pre_perturb_preview_rotation_running = False
         self._last_scene_signature: tuple = ()
+        self._opacity_update_running = False
+        self._opacity_update_pending = False
         self._organ_masks_by_dataset: dict[str, list[object]] = {}
         self._organ_request_id = ""
         self._organ_preview_request_id = ""
@@ -159,8 +162,13 @@ class MainWindowPresenter:
             self.on_transfer_volume_selected
         )
         if hasattr(self.view, "data_plugin_panel"):
-            self.view.data_plugin_panel.opacity_source_changed.connect(
-                self.data_store.set_opacity_source
+            panel = self.view.data_plugin_panel
+            panel.opacity_source_changed.connect(self.data_store.set_opacity_source)
+            panel.opacity_editor.transfer_function_changed.connect(
+                self.on_reference_opacity_changed
+            )
+            panel.opacity_editor.transfer_function_change_finished.connect(
+                self.on_reference_opacity_change_finished
             )
         self.view.volume_list.visibility_changed.connect(
             self.on_volume_visibility_changed
@@ -320,20 +328,42 @@ class MainWindowPresenter:
             self._sync_model_layer_options()
 
     def on_open_file_requested(self) -> None:
-        file_name = self.view.choose_input_file()
-        if not file_name:
+        file_names = self.view.choose_input_files()
+        if not file_names:
             return
+        target_class = self.view.selected_class()
+        method = self.view.selected_method()
         self.view.renderer.stop_rotation()
         self.view.set_rotation_running(False)
-        self.task_runner.submit(
-            lambda: self.workflow.load_input(
-                file_name,
-                self.view.selected_class(),
-                self.view.selected_method(),
-            ),
-            self._on_input_loaded,
-            self._on_background_error,
-        )
+        self.view.open_file_button.setEnabled(False)
+
+        def load_files():
+            results = []
+            errors = []
+            for file_name in file_names:
+                try:
+                    results.append(self.workflow.load_input(file_name, target_class, method))
+                except Exception as exc:
+                    exc.add_note(f"Volume file: {file_name}")
+                    if not getattr(exc, "skip_error_store", False):
+                        errors.append(exc)
+            return results, errors
+
+        def loaded(batch):
+            results, errors = batch
+            try:
+                if errors:
+                    self._on_background_error(ExceptionGroup("Could not load volumes", errors))
+                for result in results:
+                    self._on_input_loaded(result)
+            finally:
+                self.view.open_file_button.setEnabled(True)
+
+        def failed(exc):
+            self.view.open_file_button.setEnabled(True)
+            self._on_background_error(exc)
+
+        self.task_runner.submit(load_files, loaded, failed)
 
     def _on_input_loaded(self, result: dict) -> None:
         dataset_id = f"dataset-{uuid4().hex[:8]}"
@@ -345,7 +375,8 @@ class MainWindowPresenter:
         self.view.set_rotation_running(True)
 
     def _on_store_event(self, event: WorkspaceEvent) -> None:
-        self.refresh_autoshot_panel()
+        if event.name not in {"transfer_changed", "opacity_source_changed"}:
+            self.refresh_autoshot_panel()
         if event.name == "dataset_added":
             self._sync_selected_dataset_ids()
             self._sync_dataset_controls()
@@ -378,11 +409,17 @@ class MainWindowPresenter:
             self._sync_volume_list()
             self._sync_workspace_payload()
         elif event.name == "transfer_changed":
-            self._sync_volume_list()
-            self._apply_transfer_change(str(event.payload.get("volume_id", "")))
+            volume_id = str(event.payload.get("volume_id", ""))
+            if volume_id == self._current_opacity_source():
+                self._sync_opacity_editor()
+            if self._scene_signature() == self._last_scene_signature:
+                self._apply_transfer_change(volume_id)
+            elif not self._transfer_is_dragging():
+                self._apply_transfer_change(volume_id, render=False)
+                self._request_opacity_update()
         elif event.name == "opacity_source_changed":
             self._sync_volume_list()
-            self._render_current_items(camera_policy="preserve")
+            self._request_opacity_update()
         elif event.name == "selection_changed":
             self._sync_transfer_editor()
             self._sync_volume_list()
@@ -404,17 +441,120 @@ class MainWindowPresenter:
         self._last_scene_signature = self._scene_signature()
         self._sync_workspace_payload()
 
+    def _transfer_is_dragging(self) -> bool:
+        panel = getattr(self.view, "data_plugin_panel", None)
+        return bool(
+            getattr(self.view.transfer_editor, "is_dragging_point", False)
+            or (panel is not None and panel.opacity_editor.is_dragging_point)
+        )
+
+    def _request_opacity_update(self) -> None:
+        if self.perturbation_preview.active:
+            return
+        apply_opacities = getattr(self.view.workspace, "set_volume_opacities", None)
+        previous = self._last_scene_signature
+        current = self._scene_signature()
+        if current == previous:
+            return
+        if apply_opacities is None or [entry[:2] for entry in previous] != [
+            entry[:2] for entry in current
+        ]:
+            self._render_current_items()
+            return
+        if self._opacity_update_running:
+            self._opacity_update_pending = True
+            return
+
+        requests = {}
+        for index, (old, new) in enumerate(zip(previous, current)):
+            if old == new:
+                continue
+            volume_id, _shape, link = new
+            if link:
+                source_id, mode = link[:2]
+                requests[index] = (
+                    self.data_store.volumes[volume_id],
+                    self.data_store.volumes[source_id],
+                    mode,
+                )
+            else:
+                requests[index] = None
+
+        def compute():
+            return {
+                index: self._compute_voxel_opacity(*request) if request else None
+                for index, request in requests.items()
+            }
+
+        def finish(message=""):
+            self._opacity_update_running = False
+            pending = self._opacity_update_pending
+            self._opacity_update_pending = False
+            self._set_opacity_update_status(message)
+            if pending and not self._transfer_is_dragging():
+                self._request_opacity_update()
+
+        def succeeded(updates):
+            try:
+                # A source, curve, or volume order can change while NumPy runs.
+                if (
+                    not self.perturbation_preview.active
+                    and not self._transfer_is_dragging()
+                    and previous is self._last_scene_signature
+                    and current == self._scene_signature()
+                ):
+                    apply_opacities(updates)
+                    self._last_scene_signature = current
+            except Exception as exc:
+                failed(exc)
+            else:
+                finish()
+
+        def failed(exc):
+            self.error_store.save(exc, context="volume_opacity")
+            finish("Could not update 3D opacity.")
+
+        self._opacity_update_running = True
+        self._set_opacity_update_status("Updating 3D opacity…")
+        # Removing a source needs no voxel calculation.
+        if any(request is not None for request in requests.values()):
+            self.task_runner.submit(compute, succeeded, failed)
+        else:
+            succeeded(compute())
+
+    def _set_opacity_update_status(self, message: str) -> None:
+        panel = getattr(self.view, "data_plugin_panel", None)
+        if panel is not None:
+            panel.set_opacity_update_status(message)
+
+    @staticmethod
+    def _compute_voxel_opacity(target, source, mode):
+        _, target_opacities = target.transfer_function.renderer_points(target.data_range)
+        _, source_opacities = source.transfer_function.renderer_points(source.data_range)
+        return combine_opacity(target.data, target_opacities, source.data, source_opacities, mode)
+
     def _scene_signature(self) -> tuple:
         signature = []
         for volume_id in self.data_store.volume_order:
             volume = self.data_store.volumes.get(volume_id)
             if volume is None:
                 continue
-            source_id = self.data_store.opacity_source_id(volume_id)
+            source_id, mode = self.data_store.opacity_source_settings(volume_id)
             link = ()
             if source_id:
                 source = self.data_store.volumes[source_id]
-                link = (source_id, id(volume.data), id(source.data))
+                link = (source_id, mode, id(volume.data), id(source.data))
+                if mode is not OpacityMode.SOURCE_VALUES:
+                    link += tuple(
+                        (
+                            record.data_range,
+                            tuple(
+                                (point.position, point.opacity)
+                                for point in record.transfer_function.control_points
+                            ),
+                        )
+                        for record in (volume, source)
+                    )
             signature.append((volume_id, volume.shape, link))
         return tuple(signature)
 
@@ -560,14 +700,41 @@ class MainWindowPresenter:
     def on_transfer_function_changed(
         self, transfer_function: TransferFunction, data_range: DataRange
     ) -> None:
-        if not self.data_store.update_current_transfer_state(
-            transfer_function, data_range
-        ):
+        volume_id = self._current_transfer_target()
+        if self._transfer_is_dragging() and self.data_store.has_opacity_link(volume_id):
             return
+        self.data_store.update_transfer_state(volume_id, transfer_function, data_range)
 
     def on_transfer_function_change_finished(
-        self, _transfer_function: TransferFunction, _data_range: DataRange
+        self, transfer_function: TransferFunction, data_range: DataRange
     ) -> None:
+        self._finish_transfer_change(self._current_transfer_target(), transfer_function, data_range)
+
+    def on_reference_opacity_changed(
+        self, transfer_function: TransferFunction, data_range: DataRange
+    ) -> None:
+        if self._transfer_is_dragging():
+            return
+        self.data_store.update_transfer_state(
+            self._current_opacity_source(), transfer_function, data_range
+        )
+
+    def on_reference_opacity_change_finished(
+        self, transfer_function: TransferFunction, data_range: DataRange
+    ) -> None:
+        self._finish_transfer_change(self._current_opacity_source(), transfer_function, data_range)
+
+    def _finish_transfer_change(
+        self, volume_id: str, transfer_function: TransferFunction, data_range: DataRange
+    ) -> None:
+        volume = self.data_store.volumes.get(volume_id)
+        if volume is not None and (volume.transfer_function, volume.data_range) != (
+            transfer_function, data_range
+        ):
+            self.data_store.update_transfer_state(volume_id, transfer_function, data_range)
+        elif self._scene_signature() != self._last_scene_signature:
+            self._apply_transfer_change(volume_id, render=False)
+            self._request_opacity_update()
         self._sync_workspace_payload()
 
     def _sync_workspace_payload(self) -> None:
@@ -594,12 +761,16 @@ class MainWindowPresenter:
                     "visible": self._volume_visible(volume_id),
                 }
             )
-            source_id = self.data_store.opacity_source_id(volume_id)
+            source_id, mode = self.data_store.opacity_source_settings(volume_id)
             if source_id:
-                settings[-1]["opacity_source"] = self.data_store.volumes[source_id].data
+                settings[-1]["voxel_opacity"] = self._compute_voxel_opacity(
+                    self.data_store.volumes[volume_id], self.data_store.volumes[source_id], mode
+                )
         return settings
 
-    def _apply_transfer_change(self, volume_id: str, *, sync_payload: bool = False) -> None:
+    def _apply_transfer_change(
+        self, volume_id: str, *, sync_payload: bool = False, render: bool = True
+    ) -> None:
         try:
             index = self.data_store.volume_order.index(volume_id)
         except ValueError:
@@ -615,13 +786,22 @@ class MainWindowPresenter:
             colors,
             opacities,
             visible=self._volume_visible(volume_id),
-            render=True,
+            render=render,
         )
         if sync_payload:
             self._sync_workspace_payload()
 
     def _current_transfer_target(self) -> str:
         return self.data_store.current_transfer_target()
+
+    def _current_opacity_source(self) -> str:
+        return self.data_store.opacity_source_settings(self._current_transfer_target())[0]
+
+    def _sync_opacity_editor(self) -> None:
+        panel = getattr(self.view, "data_plugin_panel", None)
+        if panel is not None:
+            source = self.data_store.volumes.get(self._current_opacity_source())
+            panel.set_opacity_editor_source(source)
 
     def _current_transfer_state(self) -> tuple[TransferFunction, DataRange]:
         return self.data_store.current_transfer_state()
@@ -641,8 +821,9 @@ class MainWindowPresenter:
         if hasattr(self.view, "data_plugin_panel"):
             self.view.data_plugin_panel.set_opacity_sources(
                 self.data_store.opacity_source_options(selected_id),
-                self.data_store.opacity_source_id(selected_id),
+                *self.data_store.opacity_source_settings(selected_id),
             )
+            self._sync_opacity_editor()
 
     def _volume_visible(self, volume_id: str) -> bool:
         return self.data_store.volume_visible(volume_id)

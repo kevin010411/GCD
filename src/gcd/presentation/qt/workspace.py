@@ -1855,6 +1855,7 @@ class WorkspaceHost(QWidget):
         self._scene_signature: tuple[tuple[str, tuple[int, ...]], ...] = ()
         self._visible_volume_count = 0
         self._last_volume_render_request = None
+        self._shutting_down = False
         self._rotation_speed = 0.5
         self._rotation_requested = False
         self._background_color = (0.0, 0.0, 0.0)
@@ -2112,7 +2113,7 @@ class WorkspaceHost(QWidget):
         scene_signature = tuple(
             (
                 str((meta or {}).get("volume_id", index)),
-                tuple(int(v) for v in np.array(volume).shape),
+                tuple(int(v) for v in np.shape(volume)),
             )
             for index, (volume, meta) in enumerate(zip(volumes, metadata_items))
         )
@@ -2173,6 +2174,22 @@ class WorkspaceHost(QWidget):
         for workspace in WorkspaceHost._initialized_workspaces(self):
             workspace.renderer.render()
 
+    def set_volume_opacities(self, updates: dict[int, np.ndarray | None]) -> None:
+        if self._shutting_down:
+            return
+        volumes, spacing, metadata, render_settings = self._last_volume_render_request
+        settings = list(render_settings)
+        for index, alpha in updates.items():
+            settings[index] = dict(settings[index])
+            if alpha is None:
+                settings[index].pop("voxel_opacity", None)
+            else:
+                settings[index]["voxel_opacity"] = alpha
+        for workspace in WorkspaceHost._initialized_workspaces(self):
+            workspace.renderer.set_volume_opacities(updates)
+        self._last_volume_render_request = volumes, spacing, metadata, settings
+        self.active_workspace.renderer.render()
+
     def set_volume_transfer_functions(
         self,
         index: int,
@@ -2219,8 +2236,7 @@ class WorkspaceHost(QWidget):
                 self._visible_volume_count += 1 if next_visible else -1
                 self._visible_volume_count = max(0, self._visible_volume_count)
         if render:
-            for workspace in WorkspaceHost._initialized_workspaces(self):
-                workspace.renderer.render()
+            self.active_workspace.renderer.render()
 
     def _volume_visible_at(self, index: int) -> bool | None:
         volumes = getattr(self.standard_workspace.renderer, "volumes", [])
@@ -2326,5 +2342,6 @@ class WorkspaceHost(QWidget):
         self.active_workspace.renderer.record_rotation_video(filename, rotation_speed)
 
     def shutdown(self) -> None:
+        self._shutting_down = True
         self.standard_workspace.shutdown()
         self.roi_workspace.shutdown()

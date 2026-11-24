@@ -9,6 +9,7 @@ from uuid import uuid4
 import numpy as np
 
 from ..domain import DataRange, TransferFunction
+from ..domain.volume_opacity import OpacityMode
 from ..domain.workspace_data import (
     DatasetAdded,
     DatasetDeleted,
@@ -36,7 +37,7 @@ class WorkspaceDataStore:
     def __init__(self) -> None:
         self.datasets: dict[str, DatasetRecord] = {}
         self.volumes: dict[str, VolumeRecord] = {}
-        self._opacity_sources: dict[str, str] = {}
+        self._opacity_sources: dict[str, tuple[str, OpacityMode]] = {}
         self.selection = SelectionState(active_dataset_by_plugin={})
         self._subscribers: list[EventHandler] = []
 
@@ -46,9 +47,9 @@ class WorkspaceDataStore:
     def _emit(self, event: WorkspaceEvent) -> None:
         if event.name == "volume_upserted":
             self._opacity_sources = {
-                target_id: source_id
-                for target_id, source_id in self._opacity_sources.items()
-                if self._opacity_grids_match(target_id, source_id)
+                target_id: settings
+                for target_id, settings in self._opacity_sources.items()
+                if self._opacity_grids_match(target_id, settings[0])
             }
         for handler in list(self._subscribers):
             handler(event)
@@ -179,17 +180,26 @@ class WorkspaceDataStore:
             if self._opacity_grids_match(target_id, option["id"])
         ]
 
-    def opacity_source_id(self, target_id: str) -> str:
-        source_id = self._opacity_sources.get(target_id, "")
-        return source_id if self._opacity_grids_match(target_id, source_id) else ""
+    def opacity_source_settings(self, target_id: str) -> tuple[str, OpacityMode]:
+        default = ("", OpacityMode.SOURCE_VALUES)
+        settings = self._opacity_sources.get(target_id, default)
+        return settings if self._opacity_grids_match(target_id, settings[0]) else default
 
-    def set_opacity_source(self, target_id: str, source_id: str) -> bool:
+    def has_opacity_link(self, volume_id: str) -> bool:
+        return volume_id in self._opacity_sources or any(
+            source_id == volume_id for source_id, _mode in self._opacity_sources.values()
+        )
+
+    def set_opacity_source(
+        self, target_id: str, source_id: str, mode: str = OpacityMode.SOURCE_VALUES
+    ) -> bool:
         if source_id and not self._opacity_grids_match(target_id, source_id):
             return False
-        if self._opacity_sources.get(target_id, "") == source_id:
+        settings = (source_id, OpacityMode(mode) if source_id else OpacityMode.SOURCE_VALUES)
+        if self.opacity_source_settings(target_id) == settings:
             return False
         if source_id:
-            self._opacity_sources[target_id] = source_id
+            self._opacity_sources[target_id] = settings
         else:
             self._opacity_sources.pop(target_id, None)
         self._emit(OpacitySourceChanged(target_id))
@@ -223,15 +233,21 @@ class WorkspaceDataStore:
 
     def _remove_opacity_source_links(self, volume_id: str) -> None:
         self._opacity_sources = {
-            target_id: source_id
-            for target_id, source_id in self._opacity_sources.items()
-            if volume_id not in (target_id, source_id)
+            target_id: settings
+            for target_id, settings in self._opacity_sources.items()
+            if volume_id not in (target_id, settings[0])
         }
 
     def update_current_transfer_state(
         self, transfer_function: TransferFunction, data_range: DataRange
     ) -> bool:
-        volume_id = self.current_transfer_target()
+        return self.update_transfer_state(
+            self.current_transfer_target(), transfer_function, data_range
+        )
+
+    def update_transfer_state(
+        self, volume_id: str, transfer_function: TransferFunction, data_range: DataRange
+    ) -> bool:
         current = self.volumes.get(volume_id)
         if current is None:
             return False

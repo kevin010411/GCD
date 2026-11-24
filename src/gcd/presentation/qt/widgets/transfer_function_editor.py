@@ -82,9 +82,10 @@ class TransferFunctionCanvas(QWidget):
     HANDLE_RADIUS = 5
     PLOT_PADDING = HANDLE_RADIUS + 3
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, opacity_only: bool = False) -> None:
         super().__init__(parent)
-        self.setMinimumSize(220, 200)
+        self.opacity_only = opacity_only
+        self.setMinimumSize(220, 100 if opacity_only else 200)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.transfer_function = TransferFunction.heatmap_preset()
@@ -110,6 +111,7 @@ class TransferFunctionCanvas(QWidget):
         if data_range is not None:
             self.data_range = data_range
         self.selected_index = None
+        self._dragging_point = False
         self.update()
         if emit_change:
             self.transfer_function_changed.emit(self.transfer_function, self.data_range)
@@ -150,17 +152,18 @@ class TransferFunctionCanvas(QWidget):
         points = self.transfer_function.control_points
         _left, _top, _right, bottom = self._plot_rect()
 
-        for index in range(len(points) - 1):
-            p1 = self._point_position(points[index])
-            p2 = self._point_position(points[index + 1])
-            gradient = QLinearGradient(p1.x(), 0, p2.x(), 0)
-            gradient.setColorAt(0.0, QColor(points[index].color))
-            gradient.setColorAt(1.0, QColor(points[index + 1].color))
-            painter.setBrush(gradient)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawPolygon(
-                QPolygonF([p1, p2, QPointF(p2.x(), bottom), QPointF(p1.x(), bottom)])
-            )
+        if not self.opacity_only:
+            for index in range(len(points) - 1):
+                p1 = self._point_position(points[index])
+                p2 = self._point_position(points[index + 1])
+                gradient = QLinearGradient(p1.x(), 0, p2.x(), 0)
+                gradient.setColorAt(0.0, QColor(points[index].color))
+                gradient.setColorAt(1.0, QColor(points[index + 1].color))
+                painter.setBrush(gradient)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawPolygon(
+                    QPolygonF([p1, p2, QPointF(p2.x(), bottom), QPointF(p1.x(), bottom)])
+                )
 
         polygon = QPolygonF([QPointF(self._point_position(points[0]).x(), bottom)])
         for point in points:
@@ -175,10 +178,14 @@ class TransferFunctionCanvas(QWidget):
             painter.drawLine(self._point_position(points[index]), self._point_position(points[index + 1]))
 
         for index, point in enumerate(points):
-            painter.setPen(
-                QPen(QColor("#FF0000") if index == self.selected_index else QColor("#0000FF"), 2)
-            )
-            painter.setBrush(QColor(point.color))
+            if self.opacity_only:
+                painter.setPen(QPen(QColor("#333333"), 2))
+                painter.setBrush(QColor("#555555" if index == self.selected_index else "#FFFFFF"))
+            else:
+                painter.setPen(
+                    QPen(QColor("#FF0000") if index == self.selected_index else QColor("#0000FF"), 2)
+                )
+                painter.setBrush(QColor(point.color))
             painter.drawEllipse(self._point_position(point), self.HANDLE_RADIUS, self.HANDLE_RADIUS)
 
     def mousePressEvent(self, event) -> None:
@@ -186,6 +193,10 @@ class TransferFunctionCanvas(QWidget):
             return
         clicked_point = QPointF(event.position().x(), event.position().y())
         index = self._index_at(clicked_point)
+        if self.opacity_only and index is None:
+            self.selected_index = None
+            self.update()
+            return
         if index is not None:
             self.selected_index = index
             self.update()
@@ -202,7 +213,7 @@ class TransferFunctionCanvas(QWidget):
         self.setFocus()
 
     def mouseDoubleClickEvent(self, event) -> None:
-        if event.button() != Qt.MouseButton.LeftButton:
+        if self.opacity_only or event.button() != Qt.MouseButton.LeftButton:
             return
         clicked_point = QPointF(event.position().x(), event.position().y())
         index = self._index_at(clicked_point)
@@ -238,7 +249,9 @@ class TransferFunctionCanvas(QWidget):
         is_last = self.selected_index == len(points) - 1
         min_position = 0.0 if is_first else points[self.selected_index - 1].position
         max_position = 1.0 if is_last else points[self.selected_index + 1].position
-        if is_first:
+        if self.opacity_only:
+            position = current.position
+        elif is_first:
             position = 0.0
         elif is_last:
             position = 1.0
@@ -264,7 +277,7 @@ class TransferFunctionCanvas(QWidget):
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event) -> None:
-        if event.key() != Qt.Key.Key_Delete or self.selected_index is None:
+        if self.opacity_only or event.key() != Qt.Key.Key_Delete or self.selected_index is None:
             return
         self.transfer_function = self.transfer_function.remove_point(self.selected_index)
         self.selected_index = None
@@ -283,9 +296,9 @@ class TransferFunctionEditor(QWidget):
     export_png_requested = pyqtSignal()
     EXPORT_TICK_COUNT = 9
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, opacity_only: bool = False) -> None:
         super().__init__(parent)
-        self.canvas = TransferFunctionCanvas()
+        self.canvas = TransferFunctionCanvas(opacity_only=opacity_only)
         self.axis = ValueAxis(formatter=self._format_label, tick_count=9)
         self.axis.set_horizontal_padding(self.canvas.PLOT_PADDING)
         self.axis.set_range(0.0, 1.0)
@@ -300,6 +313,10 @@ class TransferFunctionEditor(QWidget):
         layout.addWidget(self.canvas, 1)
         layout.addWidget(self.axis)
 
+        if opacity_only:
+            self.canvas.setToolTip("Drag a control point up or down to adjust its opacity.")
+            return
+
         buttons = QHBoxLayout()
         self.load_button = QPushButton("Load")
         self.save_button = QPushButton("Save")
@@ -313,6 +330,11 @@ class TransferFunctionEditor(QWidget):
         layout.addLayout(buttons)
 
     def _format_label(self, value: float) -> str:
+        data_range = self.canvas.data_range
+        if data_range.max_value - data_range.min_value > 100:
+            return str(round(value))
+        if 0 <= data_range.min_value <= data_range.max_value <= 1:
+            return self._format_export_label(value)
         absolute = abs(value)
         if absolute != 0 and (absolute >= 1e7 or absolute < 1e-4):
             return f"{value:.6e}"
@@ -326,6 +348,10 @@ class TransferFunctionEditor(QWidget):
         return str(
             Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         )
+
+    @property
+    def is_dragging_point(self) -> bool:
+        return self.canvas._dragging_point
 
     def _on_transfer_function_changed(
         self, transfer_function: TransferFunction, data_range: DataRange

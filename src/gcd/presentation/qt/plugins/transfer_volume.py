@@ -4,6 +4,8 @@ from PyQt6.QtCore import QPointF, QRectF, QSize, QSignalBlocker, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import QComboBox, QLabel, QListWidget, QListWidgetItem, QPushButton
 
+from ....domain import VolumeRecord
+from ....domain.volume_opacity import OpacityMode
 from ..widgets.transfer_function_editor import TransferFunctionEditor
 from .base import PluginPanel
 
@@ -164,8 +166,13 @@ class VolumeListWidget(QListWidget):
         return QIcon(pixmap)
 
 
+class _OpacityComboBox(QComboBox):
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
 class TransferVolumePluginPanel(PluginPanel):
-    opacity_source_changed = pyqtSignal(str, str)
+    opacity_source_changed = pyqtSignal(str, str, str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(
@@ -196,24 +203,65 @@ class TransferVolumePluginPanel(PluginPanel):
         self.overlay_status.setWordWrap(True)
         self.content_layout.addWidget(self.overlay_status)
 
-        self.opacity_source_combo = QComboBox(self)
-        self.opacity_source_combo.addItem("Transfer function", "")
+        self.opacity_source_combo = _OpacityComboBox(self)
+        self.opacity_source_combo.addItem("This volume only", "")
         self.opacity_source_combo.setEnabled(False)
         self.opacity_source_combo.setToolTip(
-            "Choose a volume on the same voxel grid to drive 3D opacity (min–max, 0–1). "
-            "The transfer function still controls color."
+            "Choose a volume on the same voxel grid to control 3D opacity."
         )
-        opacity_label = QLabel("&Opacity source")
+        opacity_label = QLabel("3D &opacity source")
         opacity_label.setBuddy(self.opacity_source_combo)
         self.content_layout.addWidget(opacity_label)
         self.content_layout.addWidget(self.opacity_source_combo)
+        self.opacity_mode_combo = _OpacityComboBox(self)
+        self.opacity_mode_combo.addItem("Source values only", OpacityMode.SOURCE_VALUES.value)
+        self.opacity_mode_combo.addItem("Multiply opacities", OpacityMode.MULTIPLY.value)
+        self.opacity_mode_combo.addItem("Add and normalize", OpacityMode.NORMALIZED_SUM.value)
+        self.opacity_mode_label = QLabel("Opacity &method")
+        self.opacity_mode_label.setBuddy(self.opacity_mode_combo)
+        self.opacity_method_hint = QLabel()
+        self.opacity_method_hint.setWordWrap(True)
+        self.opacity_update_status = QLabel()
+        self.opacity_update_status.setWordWrap(True)
+        self.opacity_update_status.hide()
+        self.content_layout.addWidget(self.opacity_mode_label)
+        self.content_layout.addWidget(self.opacity_mode_combo)
+        self.content_layout.addWidget(self.opacity_method_hint)
+        self.content_layout.addWidget(self.opacity_update_status)
         self.opacity_source_combo.currentIndexChanged.connect(self._emit_opacity_source)
+        self.opacity_mode_combo.currentIndexChanged.connect(self._emit_opacity_source)
+        self._update_opacity_source_enabled()
 
         self.transfer_editor = TransferFunctionEditor(self)
         self.transfer_editor.setMinimumHeight(320)
         self.transfer_editor.setMaximumHeight(320)
         self.content_layout.addWidget(self.transfer_editor, 0)
+
+        self._opacity_editor_source_id = ""
+        self.opacity_editor_label = QLabel()
+        self.opacity_editor_label.setWordWrap(True)
+        self.opacity_editor_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.opacity_editor = TransferFunctionEditor(self, opacity_only=True)
+        self.opacity_editor.setFixedHeight(150)
+        self.content_layout.addWidget(self.opacity_editor_label)
+        self.content_layout.addWidget(self.opacity_editor)
+        self.set_opacity_editor_source(None)
         self.content_layout.addStretch()
+
+    def set_opacity_editor_source(self, source: VolumeRecord | None) -> None:
+        self.opacity_editor_label.setVisible(source is not None)
+        self.opacity_editor.setVisible(source is not None)
+        if source is None:
+            self._opacity_editor_source_id = ""
+            return
+        self.opacity_editor_label.setText(f"Reference opacity · {source.display_name}")
+        state = (source.transfer_function, source.data_range)
+        if (
+            source.id != self._opacity_editor_source_id
+            or state != self.opacity_editor.get_transfer_function()
+        ):
+            self.opacity_editor.set_transfer_function(*state)
+        self._opacity_editor_source_id = source.id
 
     def _emit_delete_selected(self) -> None:
         volume_id = self.volume_list.selected_volume_id()
@@ -225,31 +273,52 @@ class TransferVolumePluginPanel(PluginPanel):
         if volume_id:
             self.volume_list.save_requested.emit(volume_id)
 
-    def set_opacity_sources(self, options: list[dict[str, str]], source_id: str) -> None:
+    def set_opacity_sources(
+        self, options: list[dict[str, str]], source_id: str, mode: OpacityMode
+    ) -> None:
         combo = self.opacity_source_combo
-        with QSignalBlocker(combo):
+        with QSignalBlocker(combo), QSignalBlocker(self.opacity_mode_combo):
             combo.clear()
-            combo.addItem("Transfer function", "")
+            combo.addItem("This volume only", "")
             for option in options:
                 combo.addItem(option["name"], option["id"])
             combo.setCurrentIndex(max(0, combo.findData(source_id)))
+            self.opacity_mode_combo.setCurrentIndex(self.opacity_mode_combo.findData(mode.value))
             self._update_opacity_source_enabled()
 
-    def _emit_opacity_source(self, index: int) -> None:
+    def _emit_opacity_source(self, _index: int) -> None:
         target_id = self.volume_list.selected_volume_id()
-        if target_id and index >= 0:
+        source_id = self.opacity_source_combo.currentData()
+        if target_id and source_id is not None:
             self.opacity_source_changed.emit(
-                target_id, str(self.opacity_source_combo.itemData(index))
+                target_id, source_id, self.opacity_mode_combo.currentData()
             )
 
+    def set_opacity_update_status(self, message: str) -> None:
+        self.opacity_update_status.setText(message)
+        self.opacity_update_status.setVisible(bool(message))
+
     def _update_opacity_source_enabled(self) -> None:
-        self.opacity_source_combo.setEnabled(
-            self.volume_list.isEnabled() and self.opacity_source_combo.count() > 1
-        )
+        enabled = self.volume_list.isEnabled()
+        has_source = bool(self.opacity_source_combo.currentData())
+        self.opacity_source_combo.setEnabled(enabled and self.opacity_source_combo.count() > 1)
+        self.opacity_mode_label.setVisible(has_source)
+        self.opacity_mode_combo.setVisible(has_source)
+        self.opacity_mode_combo.setEnabled(enabled)
+        hint = "Load another volume on the same voxel grid to combine opacities."
+        if has_source:
+            hint = {
+                OpacityMode.SOURCE_VALUES: "Normalize the source values to 0–1.",
+                OpacityMode.MULTIPLY: "Target opacity × source opacity.",
+                OpacityMode.NORMALIZED_SUM: "Add target and source opacities, then scale the full volume to 0–1.",
+            }[self.opacity_mode_combo.currentData()]
+        self.opacity_method_hint.setText(hint)
+        self.opacity_method_hint.setVisible(has_source or self.opacity_source_combo.count() == 1)
 
     def set_data_controls_enabled(self, enabled: bool) -> None:
         self.volume_list.setEnabled(enabled)
         self.delete_button.setEnabled(enabled)
         self.save_button.setEnabled(enabled)
         self.transfer_editor.setEnabled(enabled)
+        self.opacity_editor.setEnabled(enabled)
         self._update_opacity_source_enabled()

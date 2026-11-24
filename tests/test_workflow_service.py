@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from src.gcd.application.services import WorkflowService
-from src.gcd.domain import DatasetInput, TransferFunction, XaiComputeRequest
+from src.gcd.domain import DataRange, DatasetInput, TransferFunction, XaiComputeRequest
 
 
 class _FakeEngine:
@@ -258,6 +258,20 @@ class WorkflowServiceTests(unittest.TestCase):
             ],
         )
         self.assertEqual(service.engine.compute_cam_calls, [(None, 0, 8, None, None)])
+
+    def test_heatmap_range_uses_unit_interval_even_when_peak_is_below_one(self) -> None:
+        engine = _FakeEngine()
+        display_cam = np.array([0.03, 0.42, 0.92], dtype=np.float32)
+        engine.to_raw_display_space = lambda cam: display_cam
+        service = WorkflowService(engine)
+
+        result = service.compute_xai(
+            engine.dataset_input(),
+            XaiComputeRequest(1, "layer-a", 0, 8, "gradcam", "Heatmap"),
+        )
+
+        self.assertEqual(result.volume.data_range, DataRange(0, 1))
+        np.testing.assert_array_equal(result.volume.data, display_cam)
 
     def test_load_input_passes_method_through_engine_without_auto_compute(self) -> None:
         service = WorkflowService(_FakeEngine())

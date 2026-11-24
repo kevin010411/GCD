@@ -680,11 +680,11 @@ class MainWindowView(QMainWindow):
     def selected_xai_method_uses_objective(self, family_id: str) -> bool:
         return self.xai_family_panels[family_id].selected_method_uses_objective()
 
-    def choose_input_file(self) -> str:
-        file_name, _ = QFileDialog.getOpenFileName(
-            self, "Open NIfTI File", "", "NIfTI Files (*.nii.gz *.nii)"
+    def choose_input_files(self) -> list[str]:
+        file_names, _ = QFileDialog.getOpenFileNames(
+            self, "Open NIfTI Files", "", "NIfTI Files (*.nii.gz *.nii)"
         )
-        return file_name
+        return file_names
 
     def choose_screenshot_file(self) -> str:
         file_name, _ = QFileDialog.getSaveFileName(
